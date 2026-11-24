@@ -1,0 +1,7 @@
+node_modules/
+# Nunca subir tokens, configuración personal ni comprobantes
+.env
+token
+config.json
+*.pdf
+.sisal-cita/
