@@ -7,6 +7,20 @@ import { existsSync } from 'node:fs';
 import { VERSION } from './sisal-update.mjs';
 
 const SALIR = Symbol('salir');
+
+// El backend envía el parentesco como una letra:
+// A titular, B padre, C madre, D cónyuge; de la E en adelante, los hijos/as por orden
+// (E = el/la mayor, F = el/la siguiente, …).
+const PARENTESCOS = { A: 'titular', B: 'padre', C: 'madre', D: 'cónyuge' };
+function parentesco(cod) {
+  const c = String(cod ?? '').trim().toUpperCase();
+  if (PARENTESCOS[c]) return PARENTESCOS[c];
+  if (/^[E-Z]$/.test(c)) {
+    const n = c.charCodeAt(0) - 'E'.charCodeAt(0) + 1;
+    return n === 1 ? 'hijo/a mayor' : `hijo/a ${n}.º`;
+  }
+  return `parentesco ${c || '?'}`;
+}
 const linea = () => console.log('─'.repeat(60));
 const esperando = (que) => console.log(`⏳ ${que}… (el servidor de la FAP puede tardar)`);
 
@@ -62,7 +76,7 @@ export async function menu({ ask, confirmar, confirmarSi, tabla, comandos, mostr
     const def = afiliadosCache.find((a) => a.cod_afiliado === cfg.afiliado) ?? null;
     if (afiliadosCache.length === 1) return afiliadosCache[0];
     return elegir('¿Para qué paciente?', afiliadosCache,
-      (a) => `${a.nombres}${a.cod_paren === 'A' ? ' (titular)' : ''}`, { porDefecto: def });
+      (a) => `${a.nombres} · ${parentesco(a.cod_paren)} · ${a.cod_afiliado}`, { porDefecto: def });
   }
 
   async function elegirEspecialidad(c) {
@@ -173,7 +187,7 @@ export async function menu({ ask, confirmar, confirmarSi, tabla, comandos, mostr
     afiliadosCache = null;
     const pac = await elegirPaciente(); if (!pac) return;
     saveCfg({ ...loadCfg(), afiliado: pac.cod_afiliado });
-    console.log(`✅ Paciente por defecto: ${pac.nombres}`);
+    console.log(`✅ Paciente por defecto: ${pac.nombres} (${parentesco(pac.cod_paren)}) · Afiliado: ${pac.cod_afiliado}`);
   }
 
   // ---------- estado de la sesión ----------
@@ -186,8 +200,11 @@ export async function menu({ ask, confirmar, confirmarSi, tabla, comandos, mostr
   function lineaSesion() {
     switch (sesion?.estado) {
       case 'vigente': {
-        const def = afiliadosCache?.find((a) => a.cod_afiliado === loadCfg().afiliado);
-        return ` Sesión: vigente ✓${def ? `   ·   Paciente: ${def.nombres}` : ''}`;
+        const cod = loadCfg().afiliado;
+        const def = afiliadosCache?.find((a) => a.cod_afiliado === cod);
+        if (def) return ` Sesión: vigente ✓   ·   Paciente: ${def.nombres} (${parentesco(def.cod_paren)}) · Afiliado: ${def.cod_afiliado}`;
+        if (cod) return ` Sesión: vigente ✓   ·   Afiliado: ${cod}`;
+        return ' Sesión: vigente ✓   ·   Sin paciente por defecto (elige 7)';
       }
       case 'vencida': return ' Sesión: VENCIDA ✗  → elige 8 para renovarla';
       case 'sin-token': return ' Sesión: no hay ninguna guardada  → elige 8 para agregarla';
