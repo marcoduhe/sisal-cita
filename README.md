@@ -21,35 +21,94 @@ En horas pico es lo que más tarda: la web puede demorar minutos, el CLI segundo
 ## Instalación
 
 ```powershell
-npm install -g github:marcoduhe/sisal-cita
+npm install -g sisal-cita
 ```
+
+O directo desde el código en GitHub: `npm install -g github:marcoduhe/sisal-cita`.
+
+### Si PowerShell dice «la ejecución de scripts está deshabilitada»
+
+Windows bloquea por defecto los scripts de PowerShell, y npm instala `sisal` como uno de
+ellos. Tienes dos opciones:
+
+- Usar la versión `.cmd`, que no está bloqueada: `sisal.cmd`, `sisal.cmd login`, etc.
+- O permitir los scripts locales solo para tu usuario (también arregla `npm`, `npx`…):
+  ```powershell
+  Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+  ```
+  Se deshace con `Set-ExecutionPolicy -Scope CurrentUser Undefined`.
+
+En `cmd.exe` y en Git Bash `sisal` funciona sin hacer nada.
 
 ## Actualizar
 
 ```powershell
 sisal version       # muestra tu versión y si hay una nueva
-sisal actualizar    # instala la última versión publicada en GitHub
+sisal actualizar    # instala la última versión publicada
 ```
 
-El CLI y el MCP revisan GitHub una vez al día y avisan cuando sale una versión nueva.
+El CLI y el MCP revisan una vez al día si hay versión nueva y lo avisan. Buscan primero en
+npm y, si el paquete no está ahí, en las *releases* de GitHub. `sisal actualizar` instala
+desde el mismo lugar donde la encontró.
 
 ## Primer uso
 
-1. **Token de sesión.** El login de la web tiene reCAPTCHA, así que el CLI no inicia sesión.
-   Reutiliza la sesión que abres en tu navegador:
-   1. Inicia sesión en https://sisal.fap.mil.pe.
-   2. Abre la consola del navegador (F12 → Console) y ejecuta `copy(sessionStorage.getItem("token"))`.
-   3. Corre `sisal token` y pega el token (no se muestra en pantalla).
+1. **Token de sesión.** El login de la web tiene reCAPTCHA, así que el CLI no inicia sesión
+   por ti: reutiliza la sesión que abres tú. La forma más cómoda es:
+   ```powershell
+   sisal login
+   ```
+   Abre Microsoft Edge (o Chrome) con un **perfil propio de sisal**, separado del tuyo.
+   Inicias sesión y resuelves el CAPTCHA; el CLI detecta que entraste, lee el token de esa
+   pestaña, lo guarda y cierra la ventana. Para leer la pestaña usa el protocolo de
+   depuración del navegador, que solo escucha en `127.0.0.1` y se cierra con la ventana.
+   El perfil está en `~/.sisal-cita/navegador` y puede recordar tu usuario.
 
+   **Alternativa con marcador** (sin abrir otra ventana):
+   1. Una sola vez: corre `sisal marcador` y arrastra el botón «Copiar token SISAL» a la
+      barra de favoritos.
+   2. Inicia sesión en https://sisal.fap.mil.pe y haz clic en el marcador.
+   3. Corre `sisal token`: toma el token del portapapeles, lo guarda y vacía el portapapeles.
+
+   Sin marcador también se puede: en la consola del navegador (F12) ejecuta
+   `copy(sessionStorage.getItem("token"))` y luego `sisal token`.
+
+   El marcador solo funciona dentro de `sisal.fap.mil.pe` y no envía el token a ningún sitio.
    El token se guarda en `~/.sisal-cita/token`, fuera del proyecto. Cuando vence, el CLI
-   te avisa y repites este paso.
+   te avisa y repites los pasos 2 y 3.
 2. **Paciente por defecto**:
    ```powershell
    sisal afiliados                               # lista titular y familiares
    sisal usar --afiliado <código> --hospital 721
    ```
 
+## Menú interactivo
+
+Escribe solo `sisal` y te guía paso a paso, sin códigos que memorizar:
+
+```
+  1) Buscar cupos y reservar
+  2) Vigilar una especialidad hasta que se libere un cupo
+  3) Ver mis próximas citas
+  4) Ver historial de citas
+  5) Anular una cita
+  6) Descargar comprobante PDF
+  7) Cambiar paciente por defecto
+  8) Renovar token de sesión
+  0) Salir
+```
+
+Las listas se eligen por número o escribiendo parte del nombre para filtrar (por ejemplo,
+`endo` → Endocrinología). Reservar y anular siempre piden confirmación.
+
+Debajo del título se muestra el estado de la sesión: *vigente ✓* (con el paciente por
+defecto), *VENCIDA ✗* o *no hay ninguna guardada*. Si no hay sesión o venció, el menú
+ofrece agregar o renovar el token ahí mismo. Si el servidor tarda más de 20 s, la sesión
+aparece como *sin verificar* y se comprueba al usarla.
+
 ## Comandos
+
+Para usarlo directo o desde scripts (`sisal ayuda` muestra la lista):
 
 ```powershell
 sisal especialidades                          # códigos de especialidad (p. ej. 024)
@@ -120,15 +179,23 @@ Base `https://sisalback.fap.mil.pe/api/v1/`, con `Authorization: Bearer <token>`
   *"El horario de la cita ya esta reservado"*. No se reintentan.
 - `per_page` solo acepta ciertos valores (10 funciona; 20, 25, 30 y 50 dan 422).
 - `url` es obligatorio en el historial y en las citas anulables.
-- La anulación se armó con el código de la web y no se ha probado contra el servidor.
+- Reservar y anular están verificados contra el servidor real (24/11/2026). Tras anular, la cita
+  sale de `citas_by_anular` y en el historial queda como `ANULADA`.
 
 ## Publicar una versión nueva (mantenedores)
 
-1. Sube `version` en `package.json`, por ejemplo a `1.1.0`.
-2. Haz commit y corre `git tag v1.1.0`, luego `git push --follow-tags`.
-3. Crea la release: `gh release create v1.1.0 --generate-notes`.
+Primera vez: crea una cuenta en npmjs.com con verificación en dos pasos, corre `npm login`
+y quita `"private": true` de `package.json` (está ahí para que no se publique por accidente).
 
-`sisal actualizar` instala la última *release* (o el tag más reciente si no hay releases).
+Cada versión:
+
+1. `npm version minor` (o `patch`): sube la versión, hace commit y crea el tag `v1.x.y`.
+2. `npm publish --dry-run`: revisa qué archivos se subirán (deben ser solo los de `files`).
+3. `npm publish`: publica en npm.
+4. `git push --follow-tags` y `gh release create v1.x.y --generate-notes` para GitHub.
+
+`sisal actualizar` instala desde npm; si el paquete aún no está en npm, usa la última
+*release* de GitHub. Un paquete de npm con descargas **no se puede despublicar pasadas 72 h**.
 
 ## Licencia
 

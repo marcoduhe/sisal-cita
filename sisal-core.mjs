@@ -49,7 +49,7 @@ function getToken() {
 }
 
 // ---------- cliente HTTP ----------
-async function api(path, { params, method = 'GET', body, reintentos = 3, binario = false } = {}) {
+async function api(path, { params, method = 'GET', body, reintentos = 3, binario = false, timeoutMs = TIMEOUT_MS } = {}) {
   const url = new URL(path, BASE);
   if (params) for (const [k, v] of Object.entries(params)) if (v !== undefined) url.searchParams.set(k, v);
   const headers = { Accept: 'application/json', Authorization: `Bearer ${getToken()}` };
@@ -60,7 +60,7 @@ async function api(path, { params, method = 'GET', body, reintentos = 3, binario
     try {
       const r = await fetch(url, {
         method, headers, body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (r.status === 401) throw new SesionExpirada('La sesión expiró. Vuelve a iniciar sesión en la web y corre:  sisal token');
       if (binario && r.ok) return Buffer.from(await r.arrayBuffer());
@@ -77,7 +77,8 @@ async function api(path, { params, method = 'GET', body, reintentos = 3, binario
       ultimoError = new Error(msg);
     } catch (e) {
       if (e instanceof SesionExpirada || e.noRetry) throw e;
-      ultimoError = e.name === 'TimeoutError' ? new Error(`El servidor no respondió en ${TIMEOUT_MS / 1000}s`) : e;
+      ultimoError = e.name === 'TimeoutError' ? new Error(`El servidor no respondió en ${timeoutMs / 1000}s`) : e;
+      if (e.name === 'TimeoutError') ultimoError.timeout = true;
     }
     if (intento < reintentos) {
       const espera = 2000 * intento;
@@ -113,6 +114,21 @@ export const ep = {
     api('cita/historial_citas', { params: { url: '/citas/historial_citas', page, per_page, consultorio, actividad_medica } }),
   anular: (secCita, codAfiliado) => api('cita/anular_mi_cita', { method: 'DELETE', body: { sec_cita: secCita, cod_afiliado: codAfiliado }, reintentos: 1 }),
 };
+
+/**
+ * Estado de la sesión sin bloquear mucho: 'sin-token' | 'vigente' | 'vencida' | 'desconocido'.
+ * Usa una consulta liviana con tiempo límite corto; si el servidor tarda, devuelve 'desconocido'.
+ */
+export async function estadoSesion({ timeoutMs = 20_000 } = {}) {
+  if (!process.env.SISAL_TOKEN && !existsSync(TOKEN_FILE)) return { estado: 'sin-token' };
+  try {
+    const afiliados = await api('cita/get_afiliados', { timeoutMs, reintentos: 1 });
+    return { estado: 'vigente', afiliados };
+  } catch (e) {
+    if (e instanceof SesionExpirada) return { estado: 'vencida' };
+    return { estado: 'desconocido', motivo: e.timeout ? 'el servidor tarda en responder' : e.message };
+  }
+}
 
 // Recorre la paginación de Laravel ({current_page, last_page, data:[…]}) hasta `maxPaginas`.
 async function todasLasPaginas(fn, maxPaginas = 30) {

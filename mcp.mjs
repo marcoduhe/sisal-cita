@@ -6,7 +6,7 @@ import {
   ep, contexto, requiereAfiliado, buscarCupos, reservar, loadCfg, saveCfg, log, guardarPdfCita,
   misCitas, historial, anularCita, buscarCitaAnulable,
 } from './sisal-core.mjs';
-import { VERSION, REPO, ultimaVersion, esMasNueva, avisoActualizacion } from './sisal-update.mjs';
+import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, avisoActualizacion } from './sisal-update.mjs';
 
 // Se consulta GitHub una vez al arrancar (con caché diaria); el aviso se adjunta a la primera respuesta.
 let avisoPendiente = null;
@@ -25,7 +25,7 @@ const tools = [
     annotations: { readOnlyHint: true },
     run: async () => {
       const ultima = await ultimaVersion({ usarCache: false }).catch(() => null);
-      return { instalada: `v${VERSION}`, ultima, hayNueva: ultima ? esMasNueva(ultima, VERSION) : null, repo: `github.com/${REPO}`, comoActualizar: 'sisal actualizar' };
+      return { instalada: `v${VERSION}`, ultima, hayNueva: ultima ? esMasNueva(ultima, VERSION) : null, paquete: `npm: ${PAQUETE}`, codigo: `github.com/${REPO}`, comoActualizar: 'sisal actualizar' };
     },
   },
   {

@@ -6,7 +6,9 @@ import {
   loadCfg, saveCfg, saveToken, norm, log, sleep, guardarPdfCita,
   misCitas, historial, buscarCitaAnulable,
 } from './sisal-core.mjs';
-import { VERSION, REPO, ultimaVersion, esMasNueva, instalarVersion, registrarMcp, avisoActualizacion } from './sisal-update.mjs';
+import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, instalarVersion, registrarMcp, avisoActualizacion, fuenteUltimaVersion } from './sisal-update.mjs';
+import { PATRON_TOKEN, tokenEnPortapapeles, vaciarPortapapeles, crearPaginaMarcador, abrirArchivo, MARCADOR } from './sisal-marcador.mjs';
+import { obtenerTokenConNavegador } from './sisal-login.mjs';
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -22,16 +24,48 @@ function parseArgs(argv) {
   return args;
 }
 
-function ask(q, { hidden = false } = {}) {
-  return new Promise((res) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    if (hidden) rl._writeToOutput = (s) => { if (s.includes(q)) rl.output.write(q); };
-    rl.question(q, (a) => { rl.close(); if (hidden) process.stdout.write('\n'); res(a.trim()); });
-  });
+// Una sola interfaz de teclado para toda la ejecución (el menú hace muchas preguntas seguidas).
+// Las líneas se guardan en cola: lo que se teclea mientras el servidor responde no se pierde.
+let rl = null;
+let cerrado = false;
+const cola = [];
+let esperandoLinea = null;
+function getRl() {
+  if (!rl && !cerrado) {
+    rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: !!process.stdin.isTTY });
+    rl.on('line', (l) => {
+      if (esperandoLinea) { const f = esperandoLinea; esperandoLinea = null; f(l); } else cola.push(l);
+    });
+    rl.on('close', () => {
+      cerrado = true; rl = null;
+      if (esperandoLinea) { const f = esperandoLinea; esperandoLinea = null; f(null); }
+    });
+  }
+  return rl;
 }
+/** Pregunta y devuelve la respuesta sin espacios; null si se cerró la entrada (Ctrl+D / fin de archivo). */
+async function ask(q, { hidden = false } = {}) {
+  const r = getRl();
+  process.stdout.write(q);
+  if (cola.length) { const l = cola.shift(); if (!process.stdin.isTTY) process.stdout.write('\n'); return l.trim(); }
+  if (!r) { process.stdout.write('\n'); return null; }
+  const original = r._writeToOutput;
+  if (hidden) r._writeToOutput = () => {}; // no mostrar lo que se pega
+  const l = await new Promise((res) => { esperandoLinea = res; });
+  if (hidden) { r._writeToOutput = original; process.stdout.write('\n'); }
+  else if (!process.stdin.isTTY) process.stdout.write('\n');
+  return l === null ? null : l.trim();
+}
+function cerrarTeclado() { rl?.close(); }
 async function confirmar(q) {
   const r = norm(await ask(`${q} [s/N]: `));
   return r === 's' || r === 'si';
+}
+/** Como confirmar, pero Enter = sí. */
+async function confirmarSi(q) {
+  const r = await ask(`${q} [S/n]: `);
+  if (r === null) return false;
+  return !['n', 'no'].includes(norm(r));
 }
 
 function tabla(rows, cols) {
@@ -67,29 +101,50 @@ async function hacerReserva(c, prog, horaCita, { sinPreguntar = false, detalle =
 
 const comandos = {
   async token() {
-    console.log('1) Inicia sesión en https://sisal.fap.mil.pe en tu navegador (resuelve el CAPTCHA).');
-    console.log('2) Abre la consola (F12 → Console) y escribe:  copy(sessionStorage.getItem("token"))');
-    console.log('3) Pega aquí el token (no se mostrará en pantalla).\n');
     for (;;) {
-      // Tolera comillas, "Bearer " y el token pegado dos veces: se queda con la primera pieza válida.
-      const crudo = (await ask('Token: ', { hidden: true })).replace(/Bearer\s+/gi, '');
-      const t = crudo.split(/["'\s]+/).find((s) => /^\d+\|[A-Za-z0-9]{20,}$/.test(s)) ?? crudo.trim();
-      if (!t) { console.log('No pegaste nada.'); if (await confirmar('¿Intentar de nuevo?')) continue; return; }
-      // Los tokens de SISAL tienen la forma  <número>|<40+ caracteres>
-      if (!/^\d+\|[A-Za-z0-9]{20,}$/.test(t)) {
-        console.log(`Eso no parece un token de SISAL (se esperaba algo como 1234567|abc…, ${t.length} caracteres recibidos).`);
-        if (await confirmar('¿Volver a pegarlo?')) continue;
-        if (!(await confirmar('¿Guardarlo de todas formas?'))) return;
+      // 1) ¿Ya hay un token copiado (con el marcador)? Se usa sin pegar nada.
+      let t = tokenEnPortapapeles();
+      if (t && !(await confirmarSi('📋 Encontré un token de SISAL en el portapapeles. ¿Usarlo?'))) t = null;
+
+      // 2) Si no, se explica cómo copiarlo y se espera.
+      if (!t) {
+        console.log('\nPara renovar la sesión (o usa  sisal login  y no copias nada):');
+        console.log('  1) Inicia sesión en https://sisal.fap.mil.pe (resuelve el CAPTCHA).');
+        console.log('  2) Haz clic en tu marcador «Copiar token SISAL».   (¿No lo tienes? Corre:  sisal marcador)');
+        console.log('  3) Vuelve aquí y presiona Enter.');
+        console.log('  Sin marcador: en la consola del navegador (F12) ejecuta  copy(sessionStorage.getItem("token"))  y presiona Enter aquí.\n');
+        const crudo = await ask('Enter cuando lo hayas copiado (o pega el token; no se verá): ', { hidden: true });
+        if (crudo === null) return;
+        if (crudo.trim() === '') {
+          t = tokenEnPortapapeles();
+          if (!t) {
+            console.log('No encontré un token de SISAL en el portapapeles.');
+            if (await confirmar('¿Intentar de nuevo?')) continue;
+            return;
+          }
+        } else {
+          // Pegado a mano: tolera comillas, "Bearer " y el token pegado dos veces.
+          const limpio = crudo.replace(/Bearer\s+/gi, '');
+          t = limpio.split(/["'\s]+/).find((s) => PATRON_TOKEN.test(s)) ?? limpio.trim();
+          if (!PATRON_TOKEN.test(t)) {
+            console.log(`Eso no parece un token de SISAL (se esperaba algo como 1234567|abc…, ${t.length} caracteres recibidos).`);
+            if (await confirmar('¿Intentar de nuevo?')) continue;
+            if (!(await confirmar('¿Guardarlo de todas formas?'))) return;
+          }
+        }
       }
+
       saveToken(t);
+      // No dejar el token en el portapapeles, donde cualquier programa puede leerlo.
+      if (tokenEnPortapapeles() === t && vaciarPortapapeles()) log('Portapapeles vaciado.');
       log('Token guardado. Verificando (puede tardar si el servidor está lento)…');
       try {
         await comandos.afiliados();
         return;
       } catch (e) {
         if (e instanceof SesionExpirada) {
-          console.log('❌ El servidor rechazó el token (inválido o vencido).');
-          if (await confirmar('¿Pegar otro token?')) continue;
+          console.log('❌ El servidor rechazó el token (inválido o vencido). ¿Iniciaste sesión de nuevo antes de copiarlo?');
+          if (await confirmar('¿Intentar con otro token?')) continue;
           throw e;
         }
         console.log(`⚠️  El token quedó guardado, pero no se pudo verificar: ${e.message}`);
@@ -97,6 +152,36 @@ const comandos = {
         return;
       }
     }
+  },
+
+  async login(args) {
+    const minutos = Number(args?.minutos ?? 10);
+    console.log('Voy a abrir una ventana del navegador en SISAL.');
+    console.log('  1) Inicia sesión y resuelve el CAPTCHA como siempre.');
+    console.log('  2) Cuando entres, tomo el token y cierro la ventana yo solo.');
+    console.log(`  (Esperaré hasta ${minutos} minutos. Ctrl+C para cancelar.)\n`);
+    const t = await obtenerTokenConNavegador({
+      minutos,
+      alAbrir: (nav) => log(`Abrí ${/msedge/i.test(nav) ? 'Microsoft Edge' : /chrome/i.test(nav) ? 'Google Chrome' : nav} con el perfil de sisal. Esperando tu inicio de sesión…`),
+    });
+    saveToken(t);
+    log('✅ Sesión detectada; token guardado. Verificando…');
+    try {
+      await comandos.afiliados();
+    } catch (e) {
+      if (e instanceof SesionExpirada) throw new Error('El servidor rechazó el token recién obtenido. Intenta  sisal login  de nuevo.');
+      console.log(`⚠️  El token quedó guardado, pero no se pudo verificar: ${e.message}`);
+    }
+  },
+
+  async marcador(args) {
+    const ruta = crearPaginaMarcador();
+    console.log('Abrí una página con el marcador «Copiar token SISAL».');
+    console.log('Arrástralo a la barra de favoritos (Ctrl+Shift+B la muestra).');
+    console.log(`\nSi no se abrió, ábrela tú:  ${ruta}`);
+    if (args?.codigo === true) console.log(`\nO crea un favorito a mano y pega esto como URL:\n${MARCADOR}`);
+    else console.log('Para ver el código del marcador:  sisal marcador --codigo');
+    if (args?.['no-abrir'] !== true) abrirArchivo(ruta);
   },
 
   async afiliados() {
@@ -181,8 +266,8 @@ const comandos = {
   },
 
   async version() {
-    console.log(`sisal-cita v${VERSION}  (github.com/${REPO})`);
-    const u = await ultimaVersion({ usarCache: false }).catch((e) => { console.log(`No pude consultar GitHub: ${e.message}`); return null; });
+    console.log(`sisal-cita v${VERSION}  (npm: ${PAQUETE} · código: github.com/${REPO})`);
+    const u = await ultimaVersion({ usarCache: false }).catch((e) => { console.log(`No pude comprobar si hay versión nueva: ${e.message}`); return null; });
     if (u) console.log(esMasNueva(u, VERSION) ? `Hay una versión nueva: ${u}. Corre:  sisal actualizar` : 'Estás en la última versión.');
   },
 
@@ -192,7 +277,7 @@ const comandos = {
       console.log(`Ya tienes la última versión (v${VERSION}).`);
       return;
     }
-    console.log(`Actualizando v${VERSION} → ${u} desde github.com/${REPO} …`);
+    console.log(`Actualizando v${VERSION} → ${u} desde ${fuenteUltimaVersion()} …`);
     instalarVersion(u);
     console.log(`✅ Listo. Si usas el MCP, abre una sesión nueva de Claude Code para que cargue ${u}.`);
   },
@@ -239,10 +324,19 @@ const comandos = {
     }
   },
 
+  async menu() {
+    const { menu } = await import('./sisal-menu.mjs');
+    await menu({ ask, confirmar, confirmarSi, tabla, comandos, mostrarCupos, hacerReserva });
+  },
+
   ayuda() {
     console.log(`sisal — citas SISAL FAP desde la terminal
 
-  sisal token                      Guarda el token de tu sesión de la web (una vez por sesión)
+  sisal                            Menú interactivo (te guía paso a paso)
+  sisal ayuda                      Esta lista de comandos
+  sisal login                      Abre el navegador, inicias sesión y guarda el token solo
+  sisal marcador                   Instala el marcador «Copiar token SISAL» en tu navegador
+  sisal token                    Guarda el token de tu sesión de la web (una vez por sesión)
   sisal afiliados                  Lista los pacientes de tu cuenta (titular y familiares)
   sisal usar --afiliado <cod> [--hospital 721]   Fija paciente/hospital por defecto
   sisal hospitales                 Lista hospitales (721 = Hospital Central FAP)
@@ -258,8 +352,8 @@ const comandos = {
   sisal anular --cita <código> [--si]       Anula una cita (pide confirmación)
   sisal pdf --cita <código>        Descarga el comprobante PDF de una cita
 
-  sisal version                    Versión instalada y si hay una nueva en GitHub
-  sisal actualizar                 Instala la última versión publicada en GitHub
+  sisal version                    Versión instalada y si hay una nueva
+  sisal actualizar                 Instala la última versión publicada (npm, o GitHub)
   sisal instalar-mcp               Registra el servidor MCP en Claude Code
 
 Filtros: --medico <cod o parte del nombre>  --desde AAAA-MM-DD  --hasta AAAA-MM-DD  --turno mañana|tarde
@@ -268,16 +362,22 @@ Comunes: --afiliado <cod>  --hospital <cod>  --act-med 01`);
 };
 
 const args = parseArgs(process.argv.slice(2));
-const cmd = args._[0] ?? 'ayuda';
+const cmd = args._[0] ?? 'menu';
 const fn = comandos[cmd] ?? comandos.ayuda;
 try {
+  // En el menú el aviso de versión va al principio; en los comandos, al final.
+  if (cmd === 'menu') {
+    const aviso = await avisoActualizacion();
+    if (aviso) console.log(`ℹ️  ${aviso}\n`);
+  }
   await fn(args);
-  // Aviso de versión nueva (consulta GitHub como mucho una vez al día).
-  if (!['version', 'actualizar', 'cazar'].includes(cmd)) {
+  if (!['version', 'actualizar', 'cazar', 'menu'].includes(cmd)) {
     const aviso = await avisoActualizacion();
     if (aviso) console.error(`\nℹ️  ${aviso}`);
   }
 } catch (e) {
   console.error(`\n❌ ${e.message}`);
   process.exitCode = e instanceof SesionExpirada ? 2 : 1;
+} finally {
+  cerrarTeclado();
 }
