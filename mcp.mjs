@@ -7,6 +7,7 @@ import {
   misCitas, historial, anularCita, buscarCitaAnulable,
 } from './sisal-core.mjs';
 import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, avisoActualizacion } from './sisal-update.mjs';
+import { programar, listarProgramadas, cancelarProgramada } from './sisal-nube.mjs';
 
 // Se consulta GitHub una vez al arrancar (con caché diaria); el aviso se adjunta a la primera respuesta.
 let avisoPendiente = null;
@@ -155,6 +156,84 @@ const tools = [
     },
   },
   {
+    name: 'sisal_programar',
+    description: 'Programa una reserva AUTOMÁTICA que corre en la nube (GitHub Actions privado del usuario), con la PC apagada: a la fecha y hora indicadas (hora de Perú) busca cupos con los filtros y reserva la PRIMERA hora libre sin volver a preguntar. Acepta nombres ("cardiología", "Pérez", "García López") y los valida con SISAL. Úsala en dos pasos: primero con confirmado_por_usuario=false para obtener la vista previa (paciente, especialidad, médico y hora resueltos) y mostrársela al usuario; solo si la aprueba, llámala otra vez igual pero con confirmado_por_usuario=true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cuando: { type: 'string', description: 'Fecha y hora de inicio en hora de Perú, formato "AAAA-MM-DD HH:mm"' },
+        especialidad: { type: 'string', description: 'Nombre o código de la especialidad' },
+        paciente: { type: 'string', description: 'Nombre o código de afiliado; si se omite, el paciente por defecto' },
+        medico: { type: 'string', description: 'Opcional: apellido o código del médico' },
+        turno: { type: 'string', description: 'Opcional: "mañana" o "tarde"' },
+        desde: { type: 'string', description: 'Opcional: fecha mínima de la cita AAAA-MM-DD' },
+        hasta: { type: 'string', description: 'Opcional: fecha máxima de la cita AAAA-MM-DD' },
+        hora_desde: { type: 'string', description: 'Opcional: hora mínima de la cita HH:mm' },
+        hora_hasta: { type: 'string', description: 'Opcional: hora máxima de la cita HH:mm' },
+        durante: { type: 'number', description: 'Minutos que sigue buscando desde la hora de inicio (por defecto 60, máx. 300)' },
+        confirmado_por_usuario: { type: 'boolean', description: 'false = solo vista previa; true = programar (solo si el usuario aprobó la vista previa)' },
+      },
+      required: ['cuando', 'especialidad', 'confirmado_por_usuario'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run: async (a) => {
+      let vista = null;
+      const r = await programar({
+        cuando: a.cuando, especialidad: a.especialidad, paciente: a.paciente, medico: a.medico, turno: a.turno,
+        desde: a.desde, hasta: a.hasta, horaDesde: a.hora_desde, horaHasta: a.hora_hasta, durante: a.durante,
+        confirmar: async (s, avisos) => { vista = { ...s, avisos }; return a.confirmado_por_usuario === true; },
+      });
+      if (!r) {
+        return {
+          programada: false,
+          vistaPrevia: {
+            paciente: `${vista.nombrePaciente} (${vista.afiliado})`, especialidad: vista.nombreEspecialidad,
+            medico: vista.nombreMedico ?? 'cualquiera', empieza: vista.cuandoLocal, buscaDurante: `${vista.durante} min`,
+            filtros: { turno: vista.turno, desde: vista.desde, hasta: vista.hasta, horaDesde: vista.horaDesde, horaHasta: vista.horaHasta },
+            avisos: vista.avisos,
+          },
+          siguientePaso: 'Muestra esta vista previa al usuario. Si la aprueba, vuelve a llamar con confirmado_por_usuario=true.',
+        };
+      }
+      return {
+        programada: true, id: r.id, resumen: r.resumen, arranca: r.arranque, seguimiento: r.url, avisos: r.avisos,
+        aviso: 'El resultado llegará como issue en el repositorio (GitHub avisa por correo).',
+        importante: 'La sesión de SISAL vence tras ≤1 h sin uso: dile al usuario que ese día haga `sisal login` menos de 1 h antes de la hora programada. Si venció, la tarea avisa por correo 20 min antes y espera el login hasta 10 min antes.',
+      };
+    },
+  },
+  {
+    name: 'sisal_programadas',
+    description: 'Lista las reservas programadas en la nube y su resultado (reservada / sin reserva / pendiente).',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+    run: async () => {
+      const { repo, programadas } = listarProgramadas();
+      return {
+        repo: `https://github.com/${repo}`,
+        programadas: programadas.map((p) => ({ id: p.id, resumen: p.resumen, estado: p.estado, resultado: p.resultado })),
+      };
+    },
+  },
+  {
+    name: 'sisal_cancelar_programada',
+    description: 'Cancela una reserva programada en la nube (también detiene la tarea si ya está esperando). Confirma con el usuario antes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'id de sisal_programadas' },
+        confirmado_por_usuario: { type: 'boolean' },
+      },
+      required: ['id', 'confirmado_por_usuario'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    run: async (a) => {
+      if (a.confirmado_por_usuario !== true) throw new Error('Falta la confirmación del usuario.');
+      const r = cancelarProgramada(a.id);
+      return { cancelada: true, resumen: r.spec.resumen, tareasDetenidas: r.tareasCanceladas };
+    },
+  },
+  {
     name: 'sisal_reservar',
     description: 'RESERVA una cita real (POST cita/store_cita). Antes de llamarla, muestra al usuario paciente, fecha, médico y hora, y obtén su confirmación explícita en el chat. Usa prog y hora tal como los devolvió sisal_buscar_cupos. Si responde "ya esta reservado", otra persona ganó esa hora: ofrece la siguiente hora libre. Guarda el PDF de la cita en %USERPROFILE%\\.sisal-cita\\citas.',
     inputSchema: {
@@ -192,7 +271,7 @@ async function handle(msg) {
         protocolVersion: params?.protocolVersion ?? '2025-06-18',
         capabilities: { tools: {} },
         serverInfo: { name: 'sisal-cita', version: VERSION },
-        instructions: 'Citas del Hospital FAP (SISAL). Flujo: sisal_afiliados → sisal_especialidades → sisal_buscar_cupos → (confirmar con el usuario) → sisal_reservar. Para ver o anular citas: sisal_mis_citas → (confirmar con el usuario) → sisal_anular. sisal_historial muestra citas pasadas. El servidor de la FAP es lento: cada llamada puede tardar 30-90 s. Si responde que la sesión expiró, pide al usuario que inicie sesión en la web y corra `sisal token` en una terminal.',
+        instructions: 'Citas del Hospital FAP (SISAL). Flujo: sisal_afiliados → sisal_especialidades → sisal_buscar_cupos → (confirmar con el usuario) → sisal_reservar. Para ver o anular citas: sisal_mis_citas → (confirmar con el usuario) → sisal_anular. sisal_historial muestra citas pasadas. Para reservar a una hora futura con la PC apagada: sisal_programar (primero vista previa con confirmado_por_usuario=false, luego true si el usuario aprueba); requiere haber corrido una vez `sisal nube preparar` en una terminal. El servidor de la FAP es lento: cada llamada puede tardar 30-90 s. Si responde que la sesión expiró, pide al usuario que inicie sesión en la web y corra `sisal token` en una terminal.',
       });
     case 'ping':
       return reply(id, {});

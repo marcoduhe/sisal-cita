@@ -128,6 +128,38 @@ Filtros de `cupos` y `cazar`: `--medico <código o parte del apellido>`, `--desd
 
 En `cazar`, si otra persona toma la hora segundos antes, se prueba al instante la siguiente libre.
 
+## Reservas programadas en la nube (con la PC apagada)
+
+Para reservar a una hora futura (por ejemplo, cuando salen los horarios nuevos) sin dejar
+la PC encendida. Corre en **GitHub Actions** de un repositorio **privado** tuyo. Requiere
+[git](https://git-scm.com) y [GitHub CLI](https://cli.github.com) con `gh auth login`.
+
+```powershell
+sisal nube preparar     # una vez: crea tu repo privado sisal-programadas y sube el token
+sisal programar --cuando "2026-11-27 08:59" --esp cardiologia --medico perez --paciente "garcia lopez"
+sisal programadas       # ver programaciones y resultados
+sisal cancelar-programada --id <id>
+```
+
+Cómo funciona:
+- Los nombres de paciente, especialidad y médico se validan con SISAL al programar. Si el
+  médico aún no aparece porque sus horarios no salieron, se busca por nombre a la hora indicada.
+- GitHub puede atrasar las tareas programadas, así que la tarea arranca **20 y 10 min antes**
+  y dentro de ella espera hasta la hora exacta (hora de Perú). Luego busca cada 30 s durante
+  `--durante` minutos (60 por defecto) y reserva la **primera hora libre** que cumpla los filtros.
+  Filtros: `--turno`, `--desde`/`--hasta` (fecha) y `--hora-desde`/`--hora-hasta`.
+- El resultado llega como **issue** en el repositorio, y GitHub te avisa por correo.
+
+> ⚠️ **La sesión de SISAL vence tras 1 h o menos sin uso** (medido el 24/11/2026). El día de
+> la reserva haz `sisal login` **menos de 1 h antes**: actualiza el token en la nube y relanza
+> las programaciones que empiezan pronto. Si la sesión venció, la tarea te avisa por correo
+> 20 min antes y la de respaldo (10 min antes) usa el token nuevo. sisal-cita **no** mantiene
+> viva la sesión con consultas automáticas: eso evadiría el límite de inactividad de la FAP.
+
+Desde Claude (MCP): *"prográmame para el viernes 27 a las 8:59 una cita de cardiología con
+el Dr. Pérez para García López"*. `sisal_programar` primero muestra una vista previa y solo
+programa cuando confirmas.
+
 ## MCP para Claude
 
 `mcp.mjs` es un servidor MCP por stdio, sin dependencias. Usa el mismo token y la misma

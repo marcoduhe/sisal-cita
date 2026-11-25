@@ -9,6 +9,18 @@ import {
 import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, instalarVersion, registrarMcp, avisoActualizacion, fuenteUltimaVersion } from './sisal-update.mjs';
 import { PATRON_TOKEN, tokenEnPortapapeles, vaciarPortapapeles, crearPaginaMarcador, abrirArchivo, MARCADOR } from './sisal-marcador.mjs';
 import { obtenerTokenConNavegador } from './sisal-login.mjs';
+import { prepararNube, subirToken, repoNube, programar, listarProgramadas, cancelarProgramada, relanzarPendientesProximas } from './sisal-nube.mjs';
+
+/** Tras guardar un token nuevo, lo actualiza también en la nube si está configurada. */
+function actualizarTokenNube() {
+  if (!repoNube()) return;
+  try {
+    if (!subirToken()) return;
+    log('Token actualizado también en la nube.');
+    const ids = relanzarPendientesProximas();
+    if (ids.length) log(`Relancé ${ids.length} reserva(s) programada(s) que empiezan pronto: ${ids.join(', ')}`);
+  } catch (e) { log(`⚠️  No pude actualizar el token en la nube: ${e.message}`); }
+}
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -138,6 +150,7 @@ const comandos = {
       // No dejar el token en el portapapeles, donde cualquier programa puede leerlo.
       if (tokenEnPortapapeles() === t && vaciarPortapapeles()) log('Portapapeles vaciado.');
       log('Token guardado. Verificando (puede tardar si el servidor está lento)…');
+      actualizarTokenNube();
       try {
         await comandos.afiliados();
         return;
@@ -166,12 +179,80 @@ const comandos = {
     });
     saveToken(t);
     log('✅ Sesión detectada; token guardado. Verificando…');
+    actualizarTokenNube();
     try {
       await comandos.afiliados();
     } catch (e) {
       if (e instanceof SesionExpirada) throw new Error('El servidor rechazó el token recién obtenido. Intenta  sisal login  de nuevo.');
       console.log(`⚠️  El token quedó guardado, pero no se pudo verificar: ${e.message}`);
     }
+  },
+
+  // ---------- reservas programadas en la nube ----------
+  async nube(args) {
+    const sub = args._[1] ?? 'estado';
+    if (sub === 'preparar') {
+      console.log('Preparando tu repositorio PRIVADO de programaciones en GitHub…');
+      const r = await prepararNube({ repo: args.repo });
+      console.log(`✅ ${r.creado ? 'Creado' : 'Listo'}: https://github.com/${r.repo}`);
+      console.log(r.token ? '   Token de SISAL subido como secret (cifrado).' : '   ⚠️  No hay token local; corre  sisal login  para subirlo.');
+      console.log('   Ya puedes usar:  sisal programar --cuando "AAAA-MM-DD HH:mm" --esp <especialidad> …');
+    } else if (sub === 'token') {
+      console.log(subirToken() ? '✅ Token actualizado en la nube.' : 'No hay nube configurada o no hay token local.');
+    } else {
+      const repo = repoNube();
+      console.log(repo ? `Nube: https://github.com/${repo}` : 'Nube no configurada. Corre:  sisal nube preparar');
+    }
+  },
+
+  async programar(args) {
+    if (!args.cuando || !(args.esp ?? args.especialidad)) {
+      throw new Error('Uso: sisal programar --cuando "2026-11-27 08:59" --esp cardiologia [--medico <apellido>] [--paciente <nombre o código>]\n' +
+        '       [--turno mañana|tarde] [--desde AAAA-MM-DD] [--hasta AAAA-MM-DD] [--hora-desde HH:mm] [--hora-hasta HH:mm] [--durante 60] [--si]');
+    }
+    log('Validando paciente, especialidad y médico con SISAL…');
+    const r = await programar({
+      cuando: args.cuando, especialidad: args.esp ?? args.especialidad, paciente: args.paciente ?? args.afiliado,
+      medico: args.medico, turno: args.turno, desde: args.desde, hasta: args.hasta,
+      horaDesde: args['hora-desde'], horaHasta: args['hora-hasta'], durante: args.durante, cada: args.cada, hospital: args.hospital,
+      confirmar: async (s, avisos) => {
+        console.log('\nSe programará esta reserva AUTOMÁTICA en la nube:');
+        console.log(`  Paciente:      ${s.nombrePaciente} (${s.afiliado})`);
+        console.log(`  Especialidad:  ${s.nombreEspecialidad}`);
+        console.log(`  Médico:        ${s.nombreMedico ?? 'cualquiera'}`);
+        console.log(`  Empieza:       ${s.cuandoLocal} (hora de Perú) y busca durante ${s.durante} min`);
+        const f = [s.turno && `turno ${s.turno}`, s.desde && `desde ${s.desde}`, s.hasta && `hasta ${s.hasta}`, (s.horaDesde || s.horaHasta) && `horas ${s.horaDesde ?? '…'}–${s.horaHasta ?? '…'}`].filter(Boolean);
+        if (f.length) console.log(`  Filtros:       ${f.join(', ')}`);
+        console.log('  Reservará la PRIMERA hora libre que cumpla esto, sin volver a preguntarte.');
+        avisos.forEach((a) => console.log(`  ⚠️  ${a}`));
+        return args.si === true || (await confirmar('\n¿Programarla?'));
+      },
+    });
+    if (!r) { console.log('No se programó nada.'); return; }
+    console.log(`\n✅ Programada (id ${r.id}).`);
+    console.log(`   La tarea arranca: ${r.arranque} y espera hasta la hora exacta.`);
+    console.log(`   Seguimiento: ${r.url}`);
+    console.log('   El resultado llegará como issue en ese repositorio (GitHub te avisa por correo).');
+    console.log('\n   ⚠️  La sesión de SISAL vence tras ≤1 h sin uso. Ese día haz  sisal login  menos de');
+    console.log('      1 h antes de la hora programada (eso actualiza el token en la nube). Si venció,');
+    console.log('      la tarea te avisa por correo 20 min antes y espera tu login hasta 10 min antes.');
+    console.log(`   Cancelar:  sisal cancelar-programada --id ${r.id}`);
+  },
+
+  async programadas() {
+    const { repo, programadas } = listarProgramadas();
+    console.log(`Repositorio: https://github.com/${repo}\n`);
+    tabla(programadas.map((p) => ({
+      id: p.id, cuando: p.cuandoLocal, estado: p.estado, paciente: p.nombrePaciente,
+      especialidad: p.nombreEspecialidad, medico: p.nombreMedico ?? '(cualquiera)',
+      resultado: p.resultado ? (p.resultado.ok ? `✅ ${p.resultado.fecha} ${p.resultado.hora}` : `❌ ${p.resultado.motivo.slice(0, 40)}`) : '',
+    })), ['id', 'cuando', 'estado', 'paciente', 'especialidad', 'medico', 'resultado']);
+  },
+
+  async 'cancelar-programada'(args) {
+    if (!args.id) throw new Error('Uso: sisal cancelar-programada --id <id>   (míralos con: sisal programadas)');
+    const r = cancelarProgramada(String(args.id));
+    console.log(`✅ Cancelada: ${r.spec.resumen}${r.tareasCanceladas ? ` (detuve ${r.tareasCanceladas} tarea en curso)` : ''}`);
   },
 
   async marcador(args) {
@@ -351,6 +432,13 @@ const comandos = {
   sisal historial [--esp <cod>] [--todas]   Historial de citas (atendidas, anuladas…)
   sisal anular --cita <código> [--si]       Anula una cita (pide confirmación)
   sisal pdf --cita <código>        Descarga el comprobante PDF de una cita
+
+  Reservas programadas en la nube (funcionan con la PC apagada; requieren git y gh):
+  sisal nube preparar              Crea tu repositorio PRIVADO de programaciones y sube el token
+  sisal programar --cuando "AAAA-MM-DD HH:mm" --esp <nombre> [--medico …] [--paciente …]
+                  [--turno …] [--desde …] [--hasta …] [--hora-desde HH:mm] [--hora-hasta HH:mm] [--durante 60]
+  sisal programadas                Lista las programaciones y su resultado
+  sisal cancelar-programada --id <id>
 
   sisal version                    Versión instalada y si hay una nueva
   sisal actualizar                 Instala la última versión publicada (npm, o GitHub)

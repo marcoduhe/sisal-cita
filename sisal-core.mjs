@@ -255,8 +255,13 @@ export async function buscarCupos(c, args) {
     return true;
   }).sort((a, b) => a.h_inicio.localeCompare(b.h_inicio));
 
+  // Rango de horas opcional (HH:mm), p. ej. --hora-desde 08:00 --hora-hasta 10:00
+  const hDesde = args['hora-desde'] ?? args.horaDesde ?? null;
+  const hHasta = args['hora-hasta'] ?? args.horaHasta ?? null;
+  const enRango = (h) => (!hDesde || h >= hDesde) && (!hHasta || h <= hHasta);
+
   const res = await enParalelo(candidatas, 3, async (p) => {
-    const libres = horasLibres(p, (await ep.ocupados(c, p.cod_psaco, p.numprogramacion)) || []);
+    const libres = horasLibres(p, (await ep.ocupados(c, p.cod_psaco, p.numprogramacion)) || []).filter(enRango);
     return { ...p, libres };
   });
   return { medicosRevisados: meds.length, totalProgramaciones: progs.length, cupos: res.filter((r) => r.libres.length) };
