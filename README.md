@@ -128,6 +128,25 @@ Filtros de `cupos` y `cazar`: `--medico <código o parte del apellido>`, `--desd
 
 En `cazar`, si otra persona toma la hora segundos antes, se prueba al instante la siguiente libre.
 
+### Comandos en inglés
+
+Todos los comandos y opciones tienen un alias en inglés y funcionan los dos idiomas.
+Ninguno requiere acentos ni "ñ": `--turno manana` también vale.
+
+| Español | English |
+|---|---|
+| `afiliados`, `usar`, `hospitales`, `especialidades`, `medicos` | `patients`, `use`, `hospitals`, `specialties`, `doctors` |
+| `cupos`, `reservar`, `cazar` | `slots`, `book`, `watch` |
+| `citas`, `historial`, `anular`, `pdf` | `appointments`, `history`, `cancel`, `pdf` |
+| `programar`, `programadas`, `cancelar-programada`, `nube preparar` | `schedule`, `scheduled`, `unschedule`, `cloud setup` |
+| `marcador`, `actualizar`, `instalar-mcp`, `ayuda` | `bookmark`, `update`, `install-mcp`, `help` |
+| `--esp`, `--medico`, `--paciente`, `--afiliado`, `--cita` | `--specialty`, `--doctor`, `--patient`, `--affiliate`, `--appointment` |
+| `--turno mañana\|tarde` | `--shift morning\|afternoon` |
+| `--desde`, `--hasta`, `--hora-desde`, `--hora-hasta` | `--from`, `--to`, `--time-from`, `--time-to` |
+| `--cuando`, `--durante`, `--cada`, `--hora`, `--si`, `--todas` | `--when`, `--duration`, `--every`, `--time`, `--yes`, `--all` |
+
+Ejemplo: `sisal slots --specialty cardiologia --shift morning`
+
 ## Reservas programadas en la nube (con la PC apagada)
 
 Para reservar a una hora futura (por ejemplo, cuando salen los horarios nuevos) sin dejar

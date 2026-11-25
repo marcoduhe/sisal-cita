@@ -4,7 +4,7 @@
 import readline from 'node:readline';
 import {
   ep, contexto, requiereAfiliado, buscarCupos, reservar, loadCfg, saveCfg, log, guardarPdfCita,
-  misCitas, historial, anularCita, buscarCitaAnulable,
+  misCitas, historial, anularCita, buscarCitaAnulable, resolverEspecialidad,
 } from './sisal-core.mjs';
 import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, avisoActualizacion } from './sisal-update.mjs';
 import { programar, listarProgramadas, cancelarProgramada } from './sisal-nube.mjs';
@@ -76,7 +76,7 @@ const tools = [
     annotations: { readOnlyHint: true },
     run: async (a) => {
       const c = contexto(a); requiereAfiliado(c);
-      return (await ep.medicos(c, a.esp)).map((m) => ({ medico: m.cod_psaco, nombre: m.medico }));
+      return (await ep.medicos(c, await resolverEspecialidad(c, a.esp))).map((m) => ({ medico: m.cod_psaco, nombre: m.medico }));
     },
   },
   {

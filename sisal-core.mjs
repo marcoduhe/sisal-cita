@@ -231,10 +231,23 @@ function filtrarMedicos(meds, filtro) {
   return meds.filter((m) => norm(m.cod_psaco) === f || norm(m.medico).includes(f));
 }
 
+/** Acepta el código (p. ej. 024) o el nombre o parte de él ("cardiologia", "endo") y devuelve el código. */
+export async function resolverEspecialidad(c, texto) {
+  if (!texto) throw new Error('Falta la especialidad (nombre o código, p. ej. cardiologia o 002).');
+  const t = String(texto).trim();
+  if (/^\d+$/.test(t)) return t;
+  const esps = await ep.especialidades(c);
+  const f = norm(t);
+  const exacta = esps.filter((e) => norm(e.consultorio) === f);
+  const parcial = exacta.length ? exacta : esps.filter((e) => f.split(/\s+/).every((p) => norm(e.consultorio).includes(p)));
+  if (parcial.length === 1) return parcial[0].codigo;
+  if (parcial.length > 1) throw new Error(`"${t}" coincide con varias especialidades: ${parcial.map((e) => e.consultorio).join(' / ')}`);
+  throw new Error(`No encontré la especialidad "${t}". Míralas con:  sisal especialidades`);
+}
+
 export async function buscarCupos(c, args) {
   requiereAfiliado(c);
-  const esp = args.esp ?? args.especialidad;
-  if (!esp) throw new Error('Falta la especialidad (código, p. ej. 024). Lista los códigos con especialidades.');
+  const esp = await resolverEspecialidad(c, args.esp ?? args.especialidad);
   const { desde, hasta } = args;
   const turno = args.turno ? norm(args.turno) : null;
 

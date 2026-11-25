@@ -4,7 +4,7 @@ import readline from 'node:readline';
 import {
   SesionExpirada, ep, contexto, requiereAfiliado, buscarCupos, reservar,
   loadCfg, saveCfg, saveToken, norm, log, sleep, guardarPdfCita,
-  misCitas, historial, buscarCitaAnulable,
+  misCitas, historial, buscarCitaAnulable, resolverEspecialidad,
 } from './sisal-core.mjs';
 import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, instalarVersion, registrarMcp, avisoActualizacion, fuenteUltimaVersion } from './sisal-update.mjs';
 import { PATRON_TOKEN, tokenEnPortapapeles, vaciarPortapapeles, crearPaginaMarcador, abrirArchivo, MARCADOR } from './sisal-marcador.mjs';
@@ -293,7 +293,7 @@ const comandos = {
   async medicos(args) {
     const c = contexto(args); requiereAfiliado(c);
     if (!args.esp) throw new Error('Falta --esp <código>');
-    tabla((await ep.medicos(c, args.esp)).map((m) => ({ medico: m.cod_psaco, nombre: m.medico })), ['medico', 'nombre']);
+    tabla((await ep.medicos(c, await resolverEspecialidad(c, args.esp))).map((m) => ({ medico: m.cod_psaco, nombre: m.medico })), ['medico', 'nombre']);
   },
 
   async cupos(args) {
@@ -445,11 +445,45 @@ const comandos = {
   sisal instalar-mcp               Registra el servidor MCP en Claude Code
 
 Filtros: --medico <cod o parte del nombre>  --desde AAAA-MM-DD  --hasta AAAA-MM-DD  --turno mañana|tarde
-Comunes: --afiliado <cod>  --hospital <cod>  --act-med 01`);
+Comunes: --afiliado <cod>  --hospital <cod>  --act-med 01
+
+English aliases (both languages work):
+  help · patients · use · hospitals · specialties · doctors · slots · book · watch
+  appointments · history · cancel · schedule · scheduled · unschedule · cloud setup
+  bookmark · update · install-mcp · login · token · pdf · version
+  --specialty --doctor --shift morning|afternoon --from --to --time-from --time-to
+  --when --duration --every --patient --affiliate --appointment --time --yes --all
+  Ej.: sisal slots --specialty cardiologia --shift morning
+       sisal schedule --when "2026-11-27 08:59" --specialty cardiologia --doctor perez --patient garcia`);
   },
 };
 
-const args = parseArgs(process.argv.slice(2));
+// ---------- alias en inglés (los comandos en español siguen funcionando) ----------
+const ALIAS_COMANDOS = {
+  help: 'ayuda', patients: 'afiliados', use: 'usar', hospitals: 'hospitales', specialties: 'especialidades',
+  doctors: 'medicos', slots: 'cupos', book: 'reservar', watch: 'cazar', appointments: 'citas', history: 'historial',
+  cancel: 'anular', schedule: 'programar', scheduled: 'programadas', unschedule: 'cancelar-programada',
+  cloud: 'nube', bookmark: 'marcador', update: 'actualizar', 'install-mcp': 'instalar-mcp',
+};
+const ALIAS_SUBCOMANDOS = { nube: { setup: 'preparar', status: 'estado' } };
+const ALIAS_OPCIONES = {
+  specialty: 'esp', doctor: 'medico', shift: 'turno', from: 'desde', to: 'hasta', 'time-from': 'hora-desde', 'time-to': 'hora-hasta',
+  when: 'cuando', duration: 'durante', every: 'cada', patient: 'paciente', affiliate: 'afiliado', appointment: 'cita',
+  time: 'hora', yes: 'si', all: 'todas', pages: 'paginas', minutes: 'minutos', code: 'codigo', 'no-open': 'no-abrir', force: 'forzar',
+};
+const ALIAS_TURNOS = { morning: 'mañana', afternoon: 'tarde' };
+
+function traducirArgs(a) {
+  const out = { _: [...a._] };
+  for (const [k, v] of Object.entries(a)) if (k !== '_') out[ALIAS_OPCIONES[k] ?? k] = v;
+  if (out._[0]) out._[0] = ALIAS_COMANDOS[out._[0]] ?? out._[0];
+  const subs = ALIAS_SUBCOMANDOS[out._[0]];
+  if (subs && out._[1]) out._[1] = subs[out._[1]] ?? out._[1];
+  if (typeof out.turno === 'string') out.turno = ALIAS_TURNOS[norm(out.turno)] ?? out.turno;
+  return out;
+}
+
+const args = traducirArgs(parseArgs(process.argv.slice(2)));
 const cmd = args._[0] ?? 'menu';
 const fn = comandos[cmd] ?? comandos.ayuda;
 try {
