@@ -336,7 +336,7 @@ export async function buscarCupos(c, args) {
     if (hasta && f > hasta) return false;
     if (turno && !norm(p.turno).startsWith(turno)) return false;
     return true;
-  }).sort((a, b) => `${a.fecha.slice(0, 10)} ${a.h_inicio}`.localeCompare(`${b.fecha.slice(0, 10)} ${b.h_inicio}`)); // el día más cercano primero
+  }).sort((a, b) => a.h_inicio.localeCompare(b.h_inicio)); // h_inicio = "AAAA-MM-DD HH:mm": día y hora más cercanos primero
 
   // Rango de horas opcional (HH:mm), p. ej. --hora-desde 08:00 --hora-hasta 10:00
   const hDesde = args['hora-desde'] ?? args.horaDesde ?? null;
@@ -348,6 +348,61 @@ export async function buscarCupos(c, args) {
     return { ...p, libres };
   });
   return { medicosRevisados: meds.length, totalProgramaciones: progs.length, cupos: res.filter((r) => r.libres.length) };
+}
+
+// ---------- rangos de preferencia (para reservas programadas) ----------
+/**
+ * Convierte un rango escrito por el usuario en filtros. Partes separadas por espacios, en cualquier orden:
+ *   turno:  mañana | tarde | cualquiera   (morning, afternoon, any)
+ *   días:   2027-01-01..2027-01-10 | 2027-01-05 | ..2027-01-10 | 2027-01-20..
+ *   horas:  08:00-10:30
+ * Ej.: "mañana 2027-01-01..2027-01-10", "tarde", "08:00-10:00 2027-01-05".
+ */
+export function parsearRango(texto) {
+  const r = { texto: String(texto).trim(), turno: null, desde: null, hasta: null, horaDesde: null, horaHasta: null };
+  const F = '\\d{4}-\\d{2}-\\d{2}', H = '\\d{1,2}:\\d{2}';
+  const pad = (h) => h.padStart(5, '0');
+  for (const p of r.texto.split(/\s+/).filter(Boolean)) {
+    const t = norm(p);
+    let m;
+    if (['manana', 'morning', 'am'].includes(t)) r.turno = 'mañana';
+    else if (['tarde', 'afternoon', 'pm'].includes(t)) r.turno = 'tarde';
+    else if (['cualquiera', 'any', 'todo', 'todos'].includes(t)) { /* sin filtro */ }
+    else if ((m = p.match(new RegExp(`^(${F})?\\.\\.(${F})?$`))) && (m[1] || m[2])) { r.desde = m[1] ?? null; r.hasta = m[2] ?? null; }
+    else if (new RegExp(`^${F}$`).test(p)) { r.desde = p; r.hasta = p; }
+    else if ((m = p.match(new RegExp(`^(${H})?-(${H})?$`))) && (m[1] || m[2])) { r.horaDesde = m[1] ? pad(m[1]) : null; r.horaHasta = m[2] ? pad(m[2]) : null; }
+    else throw new Error(`No entiendo "${p}" en el rango "${r.texto}". Usa turno (mañana/tarde/cualquiera), días (2027-01-01..2027-01-10) y/u horas (08:00-10:30).`);
+  }
+  if (r.desde && r.hasta && r.desde > r.hasta) throw new Error(`En el rango "${r.texto}" la fecha inicial es posterior a la final.`);
+  if (r.horaDesde && r.horaHasta && r.horaDesde > r.horaHasta) throw new Error(`En el rango "${r.texto}" la hora inicial es posterior a la final.`);
+  return r;
+}
+
+/** ¿La hora `h` del turno `p` (de buscarCupos) cumple el rango? */
+export function encajaRango(rango, p, h) {
+  const f = p.fecha.slice(0, 10);
+  if (rango.desde && f < rango.desde) return false;
+  if (rango.hasta && f > rango.hasta) return false;
+  if (rango.turno && !norm(p.turno).startsWith(norm(rango.turno))) return false;
+  if (rango.horaDesde && h < rango.horaDesde) return false;
+  if (rango.horaHasta && h > rango.horaHasta) return false;
+  return true;
+}
+
+/**
+ * Ordena las horas libres por preferencia. Con rangos, cada hora toma el índice del PRIMER rango
+ * que cumple (las que no cumplen ninguno se descartan) y solo se aceptan los rangos ya habilitados:
+ * el 1.º desde el inicio, el 2.º tras `esperarMin`, el 3.º tras 2×`esperarMin`, etc.
+ * Devuelve [{ p, h, rango }] en orden: rango preferido, luego día y hora más cercanos.
+ */
+export function opcionesPorPreferencia(cupos, rangos, { inicio = 0, ahora = Date.now(), esperarMin = 0 } = {}) {
+  const todas = cupos.flatMap((p) => p.libres.map((h) => ({ p, h })));
+  if (!rangos?.length) return todas.map((o) => ({ ...o, rango: null }));
+  const habilitados = esperarMin > 0 ? Math.min(rangos.length, 1 + Math.floor(Math.max(0, ahora - inicio) / (esperarMin * 60_000))) : rangos.length;
+  return todas
+    .map((o) => ({ ...o, rango: rangos.findIndex((r) => encajaRango(r, o.p, o.h)) }))
+    .filter((o) => o.rango >= 0 && o.rango < habilitados)
+    .sort((a, b) => a.rango - b.rango || `${a.p.fecha.slice(0, 10)} ${a.h}`.localeCompare(`${b.p.fecha.slice(0, 10)} ${b.h}`));
 }
 
 export async function reservar(c, prog, horaCita) {

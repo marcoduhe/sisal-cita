@@ -48,6 +48,7 @@ async function registrarCuenta() {
   if (c !== cuentaGuardada()) console.log(`\nPara trabajar con esta cuenta:  sisal cuenta ${c}   (o añade  --cuenta ${c}  a cada comando)`);
 }
 
+const REPETIBLES = { rango: 'rango', range: 'rango' }; // se repiten y se juntan en orden (alias incluidos)
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -56,6 +57,7 @@ function parseArgs(argv) {
       const k = a.slice(2);
       const v = argv[i + 1];
       if (v === undefined || v.startsWith('--')) args[k] = true;
+      else if (REPETIBLES[k]) { (args[REPETIBLES[k]] ??= []).push(v); i++; } // --rango "…" --rango "…"
       else { args[k] = v; i++; }
     } else args._.push(a);
   }
@@ -265,13 +267,15 @@ const comandos = {
   async programar(args) {
     if (!args.cuando || !(args.esp ?? args.especialidad)) {
       throw new Error('Uso: sisal programar --cuando "2026-11-27 08:59" --esp cardiologia[,otorrino,…] [--medico <apellido>] [--paciente <nombre o código>]\n' +
-        '       [--turno mañana|tarde] [--desde AAAA-MM-DD] [--hasta AAAA-MM-DD] [--hora-desde HH:mm] [--hora-hasta HH:mm] [--durante 60] [--si]');
+        '       [--turno mañana|tarde] [--desde AAAA-MM-DD] [--hasta AAAA-MM-DD] [--hora-desde HH:mm] [--hora-hasta HH:mm] [--durante 60] [--si]\n' +
+        '       [--rango "mañana 2027-01-01..2027-01-10" --rango "tarde 2027-01-01..2027-01-10" … --esperar 5]');
     }
     log('Validando paciente, especialidad y médico con SISAL…');
     const r = await programar({
       cuando: args.cuando, especialidad: args.esp ?? args.especialidad, paciente: args.paciente ?? args.afiliado,
       medico: args.medico, turno: args.turno, desde: args.desde, hasta: args.hasta,
       horaDesde: args['hora-desde'], horaHasta: args['hora-hasta'], durante: args.durante, cada: args.cada, hospital: args.hospital,
+      rangos: args.rango, esperar: args.esperar,
       confirmar: async (specs, avisos) => {
         const s = specs[0], varias = specs.length > 1;
         console.log(`\nSe programará${varias ? `n ${specs.length} reservas AUTOMÁTICAS` : ' esta reserva AUTOMÁTICA'} en la nube:`);
@@ -282,11 +286,17 @@ const comandos = {
         console.log(`  Médico:        ${s.nombreMedico ?? 'cualquiera'}`);
         console.log(`  Empieza:       ${s.cuandoLocal} (hora de Perú) y busca durante ${s.durante} min`);
         const f = [s.turno && `turno ${s.turno}`, s.desde && `desde ${s.desde}`, s.hasta && `hasta ${s.hasta}`, (s.horaDesde || s.horaHasta) && `horas ${s.horaDesde ?? '…'}–${s.horaHasta ?? '…'}`].filter(Boolean);
-        console.log(`  Fechas de cita: ${s.desde || s.hasta ? 'según los filtros' : 'cualquier día que salga'}`);
+        console.log(`  Fechas de cita: ${s.desde || s.hasta || s.rangos?.some((x) => x.desde || x.hasta) ? 'según los filtros' : 'cualquier día que salga'}`);
         if (f.length) console.log(`  Filtros:       ${f.join(', ')}`);
+        if (s.rangos?.length) {
+          console.log('  Preferencias (en orden):');
+          s.rangos.forEach((x, i) => console.log(`    ${i + 1}. ${x.texto}${i && s.esperar ? `   ← se acepta desde ${i * s.esperar} min después del inicio` : ''}`));
+          if (s.esperar) console.log(`  Mientras tanto espera por los rangos preferidos; siempre elige el de mayor preferencia disponible.`);
+        }
+        const cual = s.rangos?.length ? 'la mejor hora libre según las preferencias' : 'la PRIMERA hora libre que cumpla esto';
         console.log(varias
-          ? '  Cada especialidad busca por separado (en paralelo) y reserva SU primera hora libre, sin volver a preguntarte.'
-          : '  Reservará la PRIMERA hora libre que cumpla esto, sin volver a preguntarte.');
+          ? `  Cada especialidad busca por separado (en paralelo) y reserva ${cual.replace('la ', 'SU ')}, sin volver a preguntarte.`
+          : `  Reservará ${cual}, sin volver a preguntarte.`);
         avisos.forEach((a) => console.log(`  ⚠️  ${a}`));
         return args.si === true || (await confirmar(`\n¿Programarla${varias ? 's' : ''}?`));
       },
@@ -511,6 +521,7 @@ const comandos = {
   sisal nube preparar              Crea tu repositorio PRIVADO de programaciones y sube el token
   sisal programar --cuando "AAAA-MM-DD HH:mm" --esp <nombre>[,<otra>,…] [--medico …] [--paciente …]
                   [--turno …] [--desde …] [--hasta …] [--hora-desde HH:mm] [--hora-hasta HH:mm] [--durante 60]
+                  [--rango "<turno> <días> <horas>" (varios, en orden de preferencia)] [--esperar 5]
   sisal programadas                Lista las programaciones y su resultado
   sisal cancelar-programada --id <id o grupo>
 
@@ -525,7 +536,7 @@ English aliases (both languages work):
   help · patients · use · hospitals · specialties · doctors · slots · book · watch
   appointments · history · cancel · schedule · scheduled · unschedule · cloud setup
   bookmark · update · install-mcp · login · token · pdf · version · accounts · account [remove]
-  --account --specialty --doctor --shift morning|afternoon --from --to --time-from --time-to
+  --account --specialty --doctor --shift morning|afternoon --from --to --time-from --time-to --range --wait
   --when --duration --every --patient --affiliate --appointment --time --yes --all
   Ej.: sisal slots --specialty cardiologia --shift morning
        sisal schedule --when "2026-11-27 08:59" --specialty cardiologia --doctor perez --patient garcia`);
@@ -543,7 +554,7 @@ const ALIAS_COMANDOS = {
 const ALIAS_SUBCOMANDOS = { nube: { setup: 'preparar', status: 'estado' }, cuenta: { remove: 'borrar', delete: 'borrar' } };
 const ALIAS_OPCIONES = {
   specialty: 'esp', doctor: 'medico', shift: 'turno', from: 'desde', to: 'hasta', 'time-from': 'hora-desde', 'time-to': 'hora-hasta',
-  account: 'cuenta', when: 'cuando', duration: 'durante', every: 'cada', patient: 'paciente', affiliate: 'afiliado', appointment: 'cita',
+  account: 'cuenta', range: 'rango', wait: 'esperar', when: 'cuando', duration: 'durante', every: 'cada', patient: 'paciente', affiliate: 'afiliado', appointment: 'cita',
   time: 'hora', yes: 'si', all: 'todas', pages: 'paginas', minutes: 'minutos', code: 'codigo', 'no-open': 'no-abrir', force: 'forzar',
 };
 const ALIAS_TURNOS = { morning: 'mañana', afternoon: 'tarde' };

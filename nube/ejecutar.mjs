@@ -9,7 +9,7 @@
 // programación (SISAL_TOKEN para la principal, SISAL_TOKEN_<CUENTA> para las demás).
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { buscarCupos, reservar, SesionExpirada, sleep, ep, CUENTA_PRINCIPAL } from '../sisal-core.mjs';
+import { buscarCupos, reservar, SesionExpirada, sleep, ep, CUENTA_PRINCIPAL, opcionesPorPreferencia } from '../sisal-core.mjs';
 
 const id = process.argv[2];
 if (!id || !/^[\w-]+$/.test(id)) { console.error('Falta el id de la programación.'); process.exit(2); }
@@ -41,7 +41,8 @@ function publicar(resultado, spec) {
   const cuerpo = resultado.ok
     ? [`**Cita reservada** (código \`${resultado.sec_cita ?? '?'}\`)`, '',
       `- Cuenta: ${cuenta}`, `- Paciente: ${spec.nombrePaciente}`, `- Especialidad: ${spec.nombreEspecialidad}`,
-      `- Médico: ${resultado.medico}`, `- Fecha y hora: ${resultado.fecha} ${resultado.hora} (${resultado.turno})`, '',
+      `- Médico: ${resultado.medico}`, `- Fecha y hora: ${resultado.fecha} ${resultado.hora} (${resultado.turno})`,
+      ...(resultado.rango ? [`- Rango de preferencia: ${resultado.rango}`] : []), '',
       'Revisa y descarga el comprobante con `sisal citas` / `sisal pdf`, o en la web de SISAL.'].join('\n')
     : [`No se consiguió reservar.`, '', `Motivo: ${resultado.motivo}`, '',
       `Intentos: ${resultado.intentos ?? 0} · desde ${spec.cuandoLocal} durante ${spec.durante} min.`].join('\n');
@@ -96,6 +97,7 @@ if (Date.now() < inicio) {
 
 const c = { afiliado: spec.afiliado, unidad: spec.unidad, act_med: spec.act_med };
 const filtros = { esp: spec.esp, medico: spec.medico, turno: spec.turno, desde: spec.desde, hasta: spec.hasta, horaDesde: spec.horaDesde, horaHasta: spec.horaHasta };
+const rangos = spec.rangos ?? []; // en orden de preferencia; vacío = cualquier hora que cumpla los filtros
 let intentos = 0;
 let ultimoError = null;
 log(`Buscando: ${spec.resumen}`);
@@ -104,13 +106,18 @@ while (Date.now() < fin) {
   intentos++;
   try {
     const { totalProgramaciones, cupos } = await buscarCupos(c, filtros);
-    const opciones = cupos.flatMap((p) => p.libres.map((h) => ({ p, h })));
-    log(`Intento ${intentos}: ${totalProgramaciones} turnos, ${opciones.length} horas libres.`);
-    for (const { p, h } of opciones) {
+    const libres = cupos.reduce((n, p) => n + p.libres.length, 0);
+    const opciones = opcionesPorPreferencia(cupos, rangos, { inicio, esperarMin: spec.esperar ?? 0 });
+    if (rangos.length) {
+      const hab = (spec.esperar ?? 0) > 0 ? Math.min(rangos.length, 1 + Math.floor(Math.max(0, Date.now() - inicio) / (spec.esperar * 60_000))) : rangos.length;
+      log(`Intento ${intentos}: ${totalProgramaciones} turnos, ${libres} horas libres, ${opciones.length} dentro de los rangos aceptados ahora (${hab} de ${rangos.length}).`);
+    } else log(`Intento ${intentos}: ${totalProgramaciones} turnos, ${libres} horas libres.`);
+    for (const { p, h, rango } of opciones) {
       try {
         const d = await reservar(c, p.numprogramacion, h);
-        log(`✅ Reservada ${p.fecha.slice(0, 10)} ${h} con ${p.medico}`);
-        publicar({ ok: true, sec_cita: d?.sec_cita ?? null, fecha: p.fecha.slice(0, 10), hora: h, turno: p.turno, medico: p.medico, prog: p.numprogramacion, intentos, reservadaEn: new Date().toISOString() }, spec);
+        const rangoTxt = rango === null ? null : `${rango + 1}.º (${rangos[rango].texto})`;
+        log(`✅ Reservada ${p.fecha.slice(0, 10)} ${h} con ${p.medico}${rangoTxt ? ` · rango ${rangoTxt}` : ''}`);
+        publicar({ ok: true, sec_cita: d?.sec_cita ?? null, fecha: p.fecha.slice(0, 10), hora: h, turno: p.turno, medico: p.medico, prog: p.numprogramacion, rango: rangoTxt, intentos, reservadaEn: new Date().toISOString() }, spec);
         process.exit(0);
       } catch (e) {
         if (e instanceof SesionExpirada) throw e;
@@ -131,5 +138,5 @@ while (Date.now() < fin) {
   await sleep(spec.cada * 1000);
 }
 
-publicar({ ok: false, motivo: `No apareció ninguna hora libre que cumpla los filtros en ${spec.durante} min.${ultimoError ? ` Último error: ${ultimoError}` : ''}`, intentos }, spec);
+publicar({ ok: false, motivo: `No apareció ninguna hora libre que cumpla los filtros${rangos.length ? ' y alguno de los rangos' : ''} en ${spec.durante} min.${ultimoError ? ` Último error: ${ultimoError}` : ''}`, intentos }, spec);
 process.exit(1);

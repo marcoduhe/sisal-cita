@@ -213,6 +213,32 @@ sisal programar --cuando "2026-12-19 15:00" --esp "cardiologia, otorrino" --paci
 - **Cancelar:** `sisal cancelar-programada --id <grupo>` cancela todas las del grupo, y con el
   id de una sola cancelas solo esa. `sisal programadas` muestra el grupo.
 
+### Varios rangos en orden de preferencia
+
+Con `--rango` (se puede repetir) indicas qué citas prefieres, de la más deseada a la menos:
+
+```powershell
+sisal programar --cuando "2026-12-19 15:00" --esp cardiologia `
+  --rango "mañana 2027-01-01..2027-01-10" `
+  --rango "tarde 2027-01-01..2027-01-10" `
+  --rango "cualquiera 2027-01-01..2027-01-31" `
+  --esperar 5
+```
+
+- **Qué combina cada rango:** turno (`mañana`, `tarde` o `cualquiera`), días
+  (`2027-01-01..2027-01-10`, un solo día `2027-01-05`, `..2027-01-10` o `2027-01-20..`)
+  y/u horas (`08:00-10:30`).
+- **Cuándo se acepta cada rango:** el 1.º desde la hora de inicio; el 2.º desde `--esperar`
+  minutos después (5 por defecto); el 3.º desde el doble, y así. Mientras tanto la tarea sigue
+  buscando cada 30 s y, apenas aparece algo en un rango ya aceptado, reserva siempre el **más
+  preferido** disponible.
+- **Fuera de los rangos:** las horas que no cumplen ningún rango no se reservan. Si quieres un
+  respaldo amplio, pon un último rango `cualquiera`.
+- **Aceptar todo de una vez:** con `--esperar 0` se aceptan todos los rangos desde el inicio,
+  pero igual se elige el más preferido disponible.
+- **Duración:** `--durante` debe alcanzar para llegar al último rango (por ejemplo, 3 rangos con
+  `--esperar 5` necesitan más de 10 min). Si no alcanza, sisal te avisa.
+
 Cómo funciona:
 - Los nombres de paciente, especialidad y médico se validan con SISAL al programar. Si el
   médico aún no aparece porque sus horarios no salieron, se busca por nombre a la hora indicada.

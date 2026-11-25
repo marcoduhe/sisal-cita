@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DIR, ep, loadCfg, loadCfgGeneral, saveCfgGeneral, norm, contexto,
-  CUENTA_PRINCIPAL, cuentaActual, archivoToken, secretCuenta, listarCuentas, comandoLogin,
+  CUENTA_PRINCIPAL, cuentaActual, archivoToken, secretCuenta, listarCuentas, comandoLogin, parsearRango,
 } from './sisal-core.mjs';
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
@@ -218,7 +218,10 @@ jobs:
  * con su propia tarea, así buscan y reservan en paralelo y una no retrasa a la otra.
  * `confirmar(specs, avisos)` recibe la lista de programaciones que se crearían.
  * @param {{cuando:string, especialidad:string|string[], paciente?:string, medico?:string, turno?:string,
- *          desde?:string, hasta?:string, horaDesde?:string, horaHasta?:string, durante?:number, cada?:number, hospital?:string}} e
+ *          desde?:string, hasta?:string, horaDesde?:string, horaHasta?:string, durante?:number, cada?:number, hospital?:string,
+ *          rangos?:string[], esperar?:number}} e
+ * `rangos`: filtros en orden de preferencia (ver parsearRango). Con `esperar` (min, por defecto 5)
+ * el 2.º rango recién se acepta tras `esperar` min desde la hora de inicio, el 3.º tras el doble, etc.
  */
 export async function programar(e) {
   const repo = asegurarClon();
@@ -228,7 +231,13 @@ export async function programar(e) {
   const durante = Math.min(300, Math.max(5, Number(e.durante ?? 60)));
   const cada = Math.max(30, Number(e.cada ?? 30));
   const cuenta = cuentaActual();
+  // Rangos en orden de preferencia: el 1.º se acepta desde el inicio, el 2.º tras `esperar` min, etc.
+  const rangos = (Array.isArray(e.rangos) ? e.rangos : e.rangos ? [e.rangos] : []).filter((x) => String(x).trim()).map(parsearRango);
+  const esperar = rangos.length > 1 ? Math.max(0, Number(e.esperar ?? 5)) : 0;
   const r = await resolverProgramacion(e);
+  if (rangos.length > 1 && (rangos.length - 1) * esperar >= durante) {
+    r.avisos.push(`El último rango recién se aceptaría a los ${(rangos.length - 1) * esperar} min, pero la búsqueda dura ${durante} min. Sube --durante o baja --esperar.`);
+  }
 
   const fecha = new Date(inicio).toLocaleString('sv-SE', { timeZone: 'America/Lima' }).replace(/[-: ]/g, '').slice(0, 12);
   const sufijo = Math.random().toString(36).slice(2, 6);
@@ -241,6 +250,7 @@ export async function programar(e) {
       afiliado: r.pac.cod_afiliado, nombrePaciente: r.pac.nombres, unidad: r.c.unidad, act_med: r.c.act_med,
       esp: esp.codigo, nombreEspecialidad: esp.consultorio, medico: r.medico, nombreMedico: r.nombreMedico,
       turno: e.turno ?? null, desde: e.desde ?? null, hasta: e.hasta ?? null, horaDesde: e.horaDesde ?? null, horaHasta: e.horaHasta ?? null,
+      rangos, esperar,
       resumen: `${esp.consultorio}${r.nombreMedico ? ` con ${r.nombreMedico}` : ''} para ${r.pac.nombres} — ${local(inicio)}`,
     };
   });

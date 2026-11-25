@@ -187,6 +187,8 @@ const tools = [
         hora_desde: { type: 'string', description: 'Opcional: hora mínima de la cita HH:mm' },
         hora_hasta: { type: 'string', description: 'Opcional: hora máxima de la cita HH:mm' },
         durante: { type: 'number', description: 'Minutos que sigue buscando desde la hora de inicio (por defecto 60, máx. 300)' },
+        rangos: { type: 'array', items: { type: 'string' }, description: 'Opcional: rangos en ORDEN DE PREFERENCIA. Cada uno combina turno (mañana/tarde/cualquiera), días (2027-01-01..2027-01-10) y/u horas (08:00-10:30), p. ej. ["mañana 2027-01-01..2027-01-10", "tarde 2027-01-01..2027-01-10", "cualquiera"]. Siempre reserva en el rango más preferido disponible; las horas que no cumplen ningún rango se descartan.' },
+        esperar: { type: 'number', description: 'Con rangos: minutos que espera por cada rango preferido antes de aceptar el siguiente (por defecto 5): el 2.º se acepta desde el minuto 5, el 3.º desde el 10, etc. 0 = aceptar cualquier rango de inmediato.' },
         confirmado_por_usuario: { type: 'boolean', description: 'false = solo vista previa; true = programar (solo si el usuario aprobó la vista previa)' },
       },
       required: ['cuando', 'especialidad', 'confirmado_por_usuario'],
@@ -196,7 +198,7 @@ const tools = [
       let vista = null;
       const r = await programar({
         cuando: a.cuando, especialidad: a.especialidad, paciente: a.paciente, medico: a.medico, turno: a.turno,
-        desde: a.desde, hasta: a.hasta, horaDesde: a.hora_desde, horaHasta: a.hora_hasta, durante: a.durante,
+        desde: a.desde, hasta: a.hasta, horaDesde: a.hora_desde, horaHasta: a.hora_hasta, durante: a.durante, rangos: a.rangos, esperar: a.esperar,
         confirmar: async (specs, avisos) => { vista = { ...specs[0], especialidades: specs.map((s) => s.nombreEspecialidad), avisos }; return a.confirmado_por_usuario === true; },
       });
       if (!r) {
@@ -209,6 +211,7 @@ const tools = [
               : { especialidad: vista.nombreEspecialidad }),
             medico: vista.nombreMedico ?? 'cualquiera', empieza: vista.cuandoLocal, buscaDurante: `${vista.durante} min`,
             filtros: { turno: vista.turno, desde: vista.desde, hasta: vista.hasta, horaDesde: vista.horaDesde, horaHasta: vista.horaHasta },
+            ...(vista.rangos?.length ? { preferencias: vista.rangos.map((x, i) => `${i + 1}. ${x.texto}${i && vista.esperar ? ` (se acepta desde el minuto ${i * vista.esperar})` : ''}`) } : {}),
             avisos: vista.avisos,
           },
           siguientePaso: 'Muestra esta vista previa al usuario. Si la aprueba, vuelve a llamar con confirmado_por_usuario=true.',
