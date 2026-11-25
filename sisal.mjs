@@ -264,7 +264,7 @@ const comandos = {
 
   async programar(args) {
     if (!args.cuando || !(args.esp ?? args.especialidad)) {
-      throw new Error('Uso: sisal programar --cuando "2026-11-27 08:59" --esp cardiologia [--medico <apellido>] [--paciente <nombre o código>]\n' +
+      throw new Error('Uso: sisal programar --cuando "2026-11-27 08:59" --esp cardiologia[,otorrino,…] [--medico <apellido>] [--paciente <nombre o código>]\n' +
         '       [--turno mañana|tarde] [--desde AAAA-MM-DD] [--hasta AAAA-MM-DD] [--hora-desde HH:mm] [--hora-hasta HH:mm] [--durante 60] [--si]');
     }
     log('Validando paciente, especialidad y médico con SISAL…');
@@ -272,45 +272,53 @@ const comandos = {
       cuando: args.cuando, especialidad: args.esp ?? args.especialidad, paciente: args.paciente ?? args.afiliado,
       medico: args.medico, turno: args.turno, desde: args.desde, hasta: args.hasta,
       horaDesde: args['hora-desde'], horaHasta: args['hora-hasta'], durante: args.durante, cada: args.cada, hospital: args.hospital,
-      confirmar: async (s, avisos) => {
-        console.log('\nSe programará esta reserva AUTOMÁTICA en la nube:');
+      confirmar: async (specs, avisos) => {
+        const s = specs[0], varias = specs.length > 1;
+        console.log(`\nSe programará${varias ? `n ${specs.length} reservas AUTOMÁTICAS` : ' esta reserva AUTOMÁTICA'} en la nube:`);
         console.log(`  Cuenta:        ${s.cuenta}`);
         console.log(`  Paciente:      ${s.nombrePaciente} (${s.afiliado})`);
-        console.log(`  Especialidad:  ${s.nombreEspecialidad}`);
+        if (varias) console.log(`  Especialidades:${specs.map((x) => `\n    · ${x.nombreEspecialidad}`).join('')}`);
+        else console.log(`  Especialidad:  ${s.nombreEspecialidad}`);
         console.log(`  Médico:        ${s.nombreMedico ?? 'cualquiera'}`);
         console.log(`  Empieza:       ${s.cuandoLocal} (hora de Perú) y busca durante ${s.durante} min`);
         const f = [s.turno && `turno ${s.turno}`, s.desde && `desde ${s.desde}`, s.hasta && `hasta ${s.hasta}`, (s.horaDesde || s.horaHasta) && `horas ${s.horaDesde ?? '…'}–${s.horaHasta ?? '…'}`].filter(Boolean);
+        console.log(`  Fechas de cita: ${s.desde || s.hasta ? 'según los filtros' : 'cualquier día que salga'}`);
         if (f.length) console.log(`  Filtros:       ${f.join(', ')}`);
-        console.log('  Reservará la PRIMERA hora libre que cumpla esto, sin volver a preguntarte.');
+        console.log(varias
+          ? '  Cada especialidad busca por separado (en paralelo) y reserva SU primera hora libre, sin volver a preguntarte.'
+          : '  Reservará la PRIMERA hora libre que cumpla esto, sin volver a preguntarte.');
         avisos.forEach((a) => console.log(`  ⚠️  ${a}`));
-        return args.si === true || (await confirmar('\n¿Programarla?'));
+        return args.si === true || (await confirmar(`\n¿Programarla${varias ? 's' : ''}?`));
       },
     });
     if (!r) { console.log('No se programó nada.'); return; }
-    console.log(`\n✅ Programada (id ${r.id}).`);
+    console.log(r.ids.length > 1
+      ? `\n✅ Programadas ${r.ids.length} reservas (grupo ${r.grupo}):${r.specs.map((x) => `\n   · ${x.nombreEspecialidad}  (id ${x.id})`).join('')}`
+      : `\n✅ Programada (id ${r.id}).`);
     console.log(`   La tarea arranca: ${r.arranque} y espera hasta la hora exacta.`);
     console.log(`   Seguimiento: ${r.url}`);
     console.log('   El resultado llegará como issue en ese repositorio (GitHub te avisa por correo).');
     console.log(`\n   ⚠️  La sesión de SISAL vence tras 45–60 min sin uso. Ese día haz  ${comandoLogin(r.cuenta)}  entre`);
     console.log('      15 y 45 min antes de la hora programada (eso actualiza el token en la nube). Si venció,');
     console.log('      la tarea te avisa por correo 20 min antes y espera tu login hasta 10 min antes.');
-    console.log(`   Cancelar:  sisal cancelar-programada --id ${r.id}`);
+    console.log(`   Cancelar:  sisal cancelar-programada --id ${r.grupo ?? r.id}${r.grupo ? '   (todas; o una sola con su id)' : ''}`);
   },
 
   async programadas() {
     const { repo, programadas } = listarProgramadas();
     console.log(`Repositorio: https://github.com/${repo}\n`);
     tabla(programadas.map((p) => ({
-      id: p.id, cuando: p.cuandoLocal, estado: p.estado, cuenta: p.cuenta, paciente: p.nombrePaciente,
+      id: p.id, grupo: p.grupo ?? '', cuando: p.cuandoLocal, estado: p.estado, cuenta: p.cuenta, paciente: p.nombrePaciente,
       especialidad: p.nombreEspecialidad, medico: p.nombreMedico ?? '(cualquiera)',
       resultado: p.resultado ? (p.resultado.ok ? `✅ ${p.resultado.fecha} ${p.resultado.hora}` : `❌ ${p.resultado.motivo.slice(0, 40)}`) : '',
-    })), ['id', 'cuando', 'estado', ...(programadas.some((p) => p.cuenta !== CUENTA_PRINCIPAL) ? ['cuenta'] : []), 'paciente', 'especialidad', 'medico', 'resultado']);
+    })), ['id', ...(programadas.some((p) => p.grupo) ? ['grupo'] : []), 'cuando', 'estado', ...(programadas.some((p) => p.cuenta !== CUENTA_PRINCIPAL) ? ['cuenta'] : []), 'paciente', 'especialidad', 'medico', 'resultado']);
   },
 
   async 'cancelar-programada'(args) {
-    if (!args.id) throw new Error('Uso: sisal cancelar-programada --id <id>   (míralos con: sisal programadas)');
+    if (!args.id) throw new Error('Uso: sisal cancelar-programada --id <id o grupo>   (míralos con: sisal programadas)');
     const r = cancelarProgramada(String(args.id));
-    console.log(`✅ Cancelada: ${r.spec.resumen}${r.tareasCanceladas ? ` (detuve ${r.tareasCanceladas} tarea en curso)` : ''}`);
+    for (const s of r.specs) console.log(`✅ Cancelada: ${s.resumen}`);
+    if (r.tareasCanceladas) console.log(`   (detuve ${r.tareasCanceladas} tarea${r.tareasCanceladas > 1 ? 's' : ''} en curso)`);
   },
 
   async marcador(args) {
@@ -501,10 +509,10 @@ const comandos = {
 
   Reservas programadas en la nube (funcionan con la PC apagada; requieren git y gh):
   sisal nube preparar              Crea tu repositorio PRIVADO de programaciones y sube el token
-  sisal programar --cuando "AAAA-MM-DD HH:mm" --esp <nombre> [--medico …] [--paciente …]
+  sisal programar --cuando "AAAA-MM-DD HH:mm" --esp <nombre>[,<otra>,…] [--medico …] [--paciente …]
                   [--turno …] [--desde …] [--hasta …] [--hora-desde HH:mm] [--hora-hasta HH:mm] [--durante 60]
   sisal programadas                Lista las programaciones y su resultado
-  sisal cancelar-programada --id <id>
+  sisal cancelar-programada --id <id o grupo>
 
   sisal version                    Versión instalada y si hay una nueva
   sisal actualizar                 Instala la última versión publicada (npm, o GitHub)

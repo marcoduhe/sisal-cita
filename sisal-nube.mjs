@@ -140,12 +140,20 @@ export async function resolverProgramacion(e) {
   if (!pac) throw new Error(`No encontré al paciente "${e.paciente ?? '(por defecto)'}". Pacientes: ${afs.map((a) => a.nombres).join(' / ')}`);
 
   const c = { ...contexto({ hospital: e.hospital }), afiliado: pac.cod_afiliado };
+  const textos = listaEspecialidades(e.especialidad);
+  if (!textos.length) throw new Error('Falta la especialidad.');
+  if (e.medico && textos.length > 1) throw new Error('--medico solo sirve con una especialidad. Para varias especialidades a la misma hora, programa sin médico (o una programación por médico).');
   const esps = await ep.especialidades(c);
-  const esp = esps.find((x) => x.codigo === String(e.especialidad)) ?? elegirUno(esps, e.especialidad, (x) => x.consultorio, 'especialidades');
-  if (!esp) throw new Error(`No encontré la especialidad "${e.especialidad}". Opciones: ${esps.map((x) => x.consultorio).join(', ')}`);
+  const elegidas = [];
+  for (const t of textos) {
+    const esp = esps.find((x) => x.codigo === t) ?? elegirUno(esps, t, (x) => x.consultorio, 'especialidades');
+    if (!esp) throw new Error(`No encontré la especialidad "${t}". Opciones: ${esps.map((x) => x.consultorio).join(', ')}`);
+    if (!elegidas.includes(esp)) elegidas.push(esp);
+  }
 
   let medico = null, nombreMedico = null;
   if (e.medico) {
+    const esp = elegidas[0];
     const meds = await ep.medicos(c, esp.codigo);
     const quitarTitulo = (s) => String(s).replace(/^(dr|dra)\.?\s+/i, '');
     const m = meds.find((x) => x.cod_psaco === String(e.medico)) ?? elegirUno(meds, quitarTitulo(e.medico), (x) => quitarTitulo(x.medico), 'médicos');
@@ -155,7 +163,13 @@ export async function resolverProgramacion(e) {
       avisos.push(`El médico "${e.medico}" no aparece hoy en ${esp.consultorio} (puede que sus horarios aún no salgan). Se buscará por nombre a la hora programada.`);
     }
   }
-  return { pac, esp, c, medico, nombreMedico, avisos };
+  return { pac, esps: elegidas, c, medico, nombreMedico, avisos };
+}
+
+/** "cardiología, otorrino" o ['cardiología','otorrino'] → ['cardiología','otorrino'] */
+export function listaEspecialidades(v) {
+  const l = (Array.isArray(v) ? v : String(v ?? '').split(/[,;]/)).map((s) => String(s).trim()).filter(Boolean);
+  return [...new Set(l)];
 }
 
 // ---------- programar ----------
@@ -199,8 +213,11 @@ jobs:
 }
 
 /**
- * Programa una reserva en la nube.
- * @param {{cuando:string, especialidad:string, paciente?:string, medico?:string, turno?:string,
+ * Programa una reserva en la nube. `especialidad` puede ser una lista ("cardiología, otorrino"):
+ * se crea una programación por especialidad (misma hora, mismos filtros, mismo `grupo`), cada una
+ * con su propia tarea, así buscan y reservan en paralelo y una no retrasa a la otra.
+ * `confirmar(specs, avisos)` recibe la lista de programaciones que se crearían.
+ * @param {{cuando:string, especialidad:string|string[], paciente?:string, medico?:string, turno?:string,
  *          desde?:string, hasta?:string, horaDesde?:string, horaHasta?:string, durante?:number, cada?:number, hospital?:string}} e
  */
 export async function programar(e) {
@@ -214,18 +231,21 @@ export async function programar(e) {
   const r = await resolverProgramacion(e);
 
   const fecha = new Date(inicio).toLocaleString('sv-SE', { timeZone: 'America/Lima' }).replace(/[-: ]/g, '').slice(0, 12);
-  const id = `${fecha}-${r.esp.codigo}-${Math.random().toString(36).slice(2, 6)}`;
-  const resumen = `${r.esp.consultorio}${r.nombreMedico ? ` con ${r.nombreMedico}` : ''} para ${r.pac.nombres} — ${local(inicio)}`;
-  const spec = {
-    id, estado: 'pendiente', creada: new Date(ahora).toISOString(), cuenta,
-    cuando: new Date(inicio).toISOString(), cuandoLocal: local(inicio), durante, cada,
-    afiliado: r.pac.cod_afiliado, nombrePaciente: r.pac.nombres, unidad: r.c.unidad, act_med: r.c.act_med,
-    esp: r.esp.codigo, nombreEspecialidad: r.esp.consultorio, medico: r.medico, nombreMedico: r.nombreMedico,
-    turno: e.turno ?? null, desde: e.desde ?? null, hasta: e.hasta ?? null, horaDesde: e.horaDesde ?? null, horaHasta: e.horaHasta ?? null,
-    resumen,
-  };
+  const sufijo = Math.random().toString(36).slice(2, 6);
+  const grupo = r.esps.length > 1 ? `${fecha}-${sufijo}` : null;
+  const specs = r.esps.map((esp) => {
+    const id = `${fecha}-${esp.codigo}-${sufijo}`;
+    return {
+      id, estado: 'pendiente', creada: new Date(ahora).toISOString(), cuenta, grupo,
+      cuando: new Date(inicio).toISOString(), cuandoLocal: local(inicio), durante, cada,
+      afiliado: r.pac.cod_afiliado, nombrePaciente: r.pac.nombres, unidad: r.c.unidad, act_med: r.c.act_med,
+      esp: esp.codigo, nombreEspecialidad: esp.consultorio, medico: r.medico, nombreMedico: r.nombreMedico,
+      turno: e.turno ?? null, desde: e.desde ?? null, hasta: e.hasta ?? null, horaDesde: e.horaDesde ?? null, horaHasta: e.horaHasta ?? null,
+      resumen: `${esp.consultorio}${r.nombreMedico ? ` con ${r.nombreMedico}` : ''} para ${r.pac.nombres} — ${local(inicio)}`,
+    };
+  });
 
-  if (e.confirmar && !(await e.confirmar(spec, r.avisos))) return null;
+  if (e.confirmar && !(await e.confirmar(specs, r.avisos))) return null;
 
   // GitHub puede atrasar las tareas programadas: se arranca 20 y 10 min antes y se espera
   // hasta la hora exacta dentro de la tarea. Si falta poco, se lanza ya mismo.
@@ -234,22 +254,29 @@ export async function programar(e) {
   const timeoutMin = Math.ceil(Math.min(faltaMin, 20)) + durante + 10;
 
   sincronizarCodigo('Actualizar código de sisal-cita');
-  writeFileSync(join(CLON, 'programadas', `${id}.json`), JSON.stringify(spec, null, 2));
   mkdirSync(join(CLON, '.github', 'workflows'), { recursive: true });
-  writeFileSync(join(CLON, '.github', 'workflows', `prog-${id}.yml`), workflow(id, crons, timeoutMin, secretCuenta(cuenta)));
-  commitYPush(`Programar ${id}: ${resumen}`);
+  for (const s of specs) {
+    writeFileSync(join(CLON, 'programadas', `${s.id}.json`), JSON.stringify(s, null, 2));
+    writeFileSync(join(CLON, '.github', 'workflows', `prog-${s.id}.yml`), workflow(s.id, crons, timeoutMin, secretCuenta(cuenta)));
+  }
+  const ids = specs.map((s) => s.id);
+  const resumen = specs.length === 1 ? specs[0].resumen
+    : `${specs.map((s) => s.nombreEspecialidad).join(', ')} para ${r.pac.nombres} — ${local(inicio)}`;
+  commitYPush(`Programar ${ids.join(', ')}: ${resumen}`);
   if (!subirToken(cuenta)) r.avisos.push(`La cuenta "${cuenta}" no tiene token guardado: corre  ${comandoLogin(cuenta)}  antes de la hora.`);
 
   let lanzadaYa = false;
   if (faltaMin <= 25) {
-    for (let i = 0; i < 8 && !lanzadaYa; i++) {
+    const faltan = new Set(ids);
+    for (let i = 0; i < 8 && faltan.size; i++) {
       await new Promise((ok) => setTimeout(ok, 5000));
-      lanzadaYa = gh(['workflow', 'run', `prog-${id}.yml`, '-R', repo], { permitirFallo: true }) !== null;
+      for (const id of [...faltan]) if (gh(['workflow', 'run', `prog-${id}.yml`, '-R', repo], { permitirFallo: true }) !== null) faltan.delete(id);
     }
-    if (!lanzadaYa) r.avisos.push('No pude lanzar la tarea de inmediato; lánzala desde la pestaña Actions del repositorio.');
+    lanzadaYa = faltan.size === 0;
+    if (!lanzadaYa) r.avisos.push(`No pude lanzar de inmediato ${[...faltan].join(', ')}; lánzalas desde la pestaña Actions del repositorio.`);
   }
   return {
-    id, repo, resumen, spec, cuenta, avisos: r.avisos, lanzadaYa,
+    id: ids[0], ids, grupo, repo, resumen, spec: specs[0], specs, cuenta, avisos: r.avisos, lanzadaYa,
     arranque: faltaMin > 25 ? `${local(inicio - 20 * 60_000)} (y de respaldo ${local(inicio - 10 * 60_000)})` : 'ahora mismo',
     url: `https://github.com/${repo}/actions`,
   };
@@ -290,15 +317,20 @@ export function listarProgramadas() {
   return { repo, programadas };
 }
 
-export function cancelarProgramada(id) {
+/** Cancela una programación por su id, o todas las de un grupo (varias especialidades a la misma hora). */
+export function cancelarProgramada(idOGrupo) {
   const repo = asegurarClon();
-  const arch = join(CLON, 'programadas', `${id}.json`);
-  if (!existsSync(arch)) throw new Error(`No existe la programación ${id}. Míralas con:  sisal programadas`);
-  const spec = JSON.parse(readFileSync(arch, 'utf8'));
-  // Si la tarea ya está corriendo (esperando la hora) o en cola, se cancela también.
-  const activas = ['in_progress', 'queued'].flatMap((st) => (gh(['run', 'list', '-R', repo, '-w', `prog-${id}.yml`, '--status', st, '--json', 'databaseId', '-q', '.[].databaseId'], { permitirFallo: true }) ?? '').split('\n').filter(Boolean));
-  for (const runId of activas) gh(['run', 'cancel', runId, '-R', repo], { permitirFallo: true });
-  for (const f of [arch, join(CLON, 'programadas', `${id}.resultado.json`), join(CLON, '.github', 'workflows', `prog-${id}.yml`)]) rmSync(f, { force: true });
-  commitYPush(`Cancelar ${id}`);
-  return { repo, spec, tareasCanceladas: activas.length };
+  const { programadas } = listarProgramadas();
+  const specs = programadas.filter((p) => p.id === idOGrupo || (p.grupo && p.grupo === idOGrupo));
+  if (!specs.length) throw new Error(`No existe la programación ${idOGrupo}. Míralas con:  sisal programadas`);
+  let tareasCanceladas = 0;
+  for (const { id } of specs) {
+    // Si la tarea ya está corriendo (esperando la hora) o en cola, se cancela también.
+    const activas = ['in_progress', 'queued'].flatMap((st) => (gh(['run', 'list', '-R', repo, '-w', `prog-${id}.yml`, '--status', st, '--json', 'databaseId', '-q', '.[].databaseId'], { permitirFallo: true }) ?? '').split('\n').filter(Boolean));
+    for (const runId of activas) gh(['run', 'cancel', runId, '-R', repo], { permitirFallo: true });
+    tareasCanceladas += activas.length;
+    for (const f of [join(CLON, 'programadas', `${id}.json`), join(CLON, 'programadas', `${id}.resultado.json`), join(CLON, '.github', 'workflows', `prog-${id}.yml`)]) rmSync(f, { force: true });
+  }
+  commitYPush(`Cancelar ${specs.map((s) => s.id).join(', ')}`);
+  return { repo, spec: specs[0], specs, tareasCanceladas };
 }

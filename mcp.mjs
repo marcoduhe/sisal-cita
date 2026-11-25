@@ -178,9 +178,9 @@ const tools = [
       type: 'object',
       properties: {
         cuando: { type: 'string', description: 'Fecha y hora de inicio en hora de Perú, formato "AAAA-MM-DD HH:mm"' },
-        especialidad: { type: 'string', description: 'Nombre o código de la especialidad' },
+        especialidad: { type: 'string', description: 'Nombre o código de la especialidad. Varias separadas por comas ("cardiología, otorrino") crean una programación por especialidad a la misma hora, que buscan en paralelo y reservan una cita cada una. Útil cuando SISAL anuncia que a cierta hora libera los cupos de un grupo de especialidades sin decir qué días serán las citas.' },
         paciente: { type: 'string', description: 'Nombre o código de afiliado; si se omite, el paciente por defecto' },
-        medico: { type: 'string', description: 'Opcional: apellido o código del médico' },
+        medico: { type: 'string', description: 'Opcional, solo con UNA especialidad: apellido o código del médico' },
         turno: { type: 'string', description: 'Opcional: "mañana" o "tarde"' },
         desde: { type: 'string', description: 'Opcional: fecha mínima de la cita AAAA-MM-DD' },
         hasta: { type: 'string', description: 'Opcional: fecha máxima de la cita AAAA-MM-DD' },
@@ -197,13 +197,16 @@ const tools = [
       const r = await programar({
         cuando: a.cuando, especialidad: a.especialidad, paciente: a.paciente, medico: a.medico, turno: a.turno,
         desde: a.desde, hasta: a.hasta, horaDesde: a.hora_desde, horaHasta: a.hora_hasta, durante: a.durante,
-        confirmar: async (s, avisos) => { vista = { ...s, avisos }; return a.confirmado_por_usuario === true; },
+        confirmar: async (specs, avisos) => { vista = { ...specs[0], especialidades: specs.map((s) => s.nombreEspecialidad), avisos }; return a.confirmado_por_usuario === true; },
       });
       if (!r) {
         return {
           programada: false,
           vistaPrevia: {
-            cuenta: vista.cuenta, paciente: `${vista.nombrePaciente} (${vista.afiliado})`, especialidad: vista.nombreEspecialidad,
+            cuenta: vista.cuenta, paciente: `${vista.nombrePaciente} (${vista.afiliado})`,
+            ...(vista.especialidades.length > 1
+              ? { especialidades: vista.especialidades, nota: 'Una programación por especialidad; cada una reserva su primera hora libre.' }
+              : { especialidad: vista.nombreEspecialidad }),
             medico: vista.nombreMedico ?? 'cualquiera', empieza: vista.cuandoLocal, buscaDurante: `${vista.durante} min`,
             filtros: { turno: vista.turno, desde: vista.desde, hasta: vista.hasta, horaDesde: vista.horaDesde, horaHasta: vista.horaHasta },
             avisos: vista.avisos,
@@ -212,7 +215,7 @@ const tools = [
         };
       }
       return {
-        programada: true, id: r.id, cuenta: r.cuenta, resumen: r.resumen, arranca: r.arranque, seguimiento: r.url, avisos: r.avisos,
+        programada: true, id: r.id, ...(r.grupo ? { grupo: r.grupo, programaciones: r.specs.map((s) => ({ id: s.id, especialidad: s.nombreEspecialidad })) } : {}), cuenta: r.cuenta, resumen: r.resumen, arranca: r.arranque, seguimiento: r.url, avisos: r.avisos,
         aviso: 'El resultado llegará como issue en el repositorio (GitHub avisa por correo).',
         importante: `La sesión de SISAL vence tras 45–60 min sin uso: dile al usuario que ese día haga \`${comandoLogin(r.cuenta)}\` entre 15 y 45 min antes de la hora programada. Si venció, la tarea avisa por correo 20 min antes y espera el login hasta 10 min antes.`,
       };
@@ -227,17 +230,17 @@ const tools = [
       const { repo, programadas } = listarProgramadas();
       return {
         repo: `https://github.com/${repo}`,
-        programadas: programadas.map((p) => ({ id: p.id, cuenta: p.cuenta, resumen: p.resumen, estado: p.estado, resultado: p.resultado })),
+        programadas: programadas.map((p) => ({ id: p.id, grupo: p.grupo ?? undefined, cuenta: p.cuenta, resumen: p.resumen, estado: p.estado, resultado: p.resultado })),
       };
     },
   },
   {
     name: 'sisal_cancelar_programada',
-    description: 'Cancela una reserva programada en la nube (también detiene la tarea si ya está esperando). Confirma con el usuario antes.',
+    description: 'Cancela una reserva programada en la nube (también detiene la tarea si ya está esperando). Con el `grupo` cancela todas las especialidades programadas juntas. Confirma con el usuario antes.',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'id de sisal_programadas' },
+        id: { type: 'string', description: 'id o grupo de sisal_programadas' },
         confirmado_por_usuario: { type: 'boolean' },
       },
       required: ['id', 'confirmado_por_usuario'],
@@ -246,7 +249,7 @@ const tools = [
     run: async (a) => {
       if (a.confirmado_por_usuario !== true) throw new Error('Falta la confirmación del usuario.');
       const r = cancelarProgramada(a.id);
-      return { cancelada: true, cuenta: r.spec.cuenta ?? 'principal', resumen: r.spec.resumen, tareasDetenidas: r.tareasCanceladas };
+      return { cancelada: true, cuenta: r.spec.cuenta ?? 'principal', canceladas: r.specs.map((s) => s.resumen), tareasDetenidas: r.tareasCanceladas };
     },
   },
   {

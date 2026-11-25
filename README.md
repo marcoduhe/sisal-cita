@@ -194,6 +194,25 @@ sisal programadas       # ver programaciones y resultados
 sisal cancelar-programada --id <id>
 ```
 
+### Cuando SISAL anuncia la liberación de cupos
+
+SISAL suele publicar un cuadro con la fecha y hora en que cargará los cupos del mes siguiente
+para un grupo de especialidades. Por ejemplo: «el 19 de diciembre a las 3 pm, cupos de enero
+para cardiología y otorrinolaringología». El anuncio no dice qué días serán las citas. Para
+ese caso, pon varias especialidades separadas por comas y no pongas fechas:
+
+```powershell
+sisal programar --cuando "2026-12-19 15:00" --esp "cardiologia, otorrino" --paciente garcia
+```
+
+- **Cómo se programa:** se crea **una programación por especialidad**, todas a la misma hora y
+  agrupadas. Cada una corre en su propia tarea, busca en paralelo y reserva **su** primera hora
+  libre, el día que sea.
+- **Limitar al mes anunciado:** agrega `--desde 2027-01-01 --hasta 2027-01-31`.
+- **Médico:** `--medico` solo se puede usar con una especialidad.
+- **Cancelar:** `sisal cancelar-programada --id <grupo>` cancela todas las del grupo, y con el
+  id de una sola cancelas solo esa. `sisal programadas` muestra el grupo.
+
 Cómo funciona:
 - Los nombres de paciente, especialidad y médico se validan con SISAL al programar. Si el
   médico aún no aparece porque sus horarios no salieron, se busca por nombre a la hora indicada.
