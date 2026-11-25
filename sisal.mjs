@@ -5,11 +5,13 @@ import {
   SesionExpirada, ep, contexto, requiereAfiliado, buscarCupos, reservar,
   loadCfg, saveCfg, saveToken, norm, log, sleep, guardarPdfCita,
   misCitas, historial, buscarCitaAnulable, resolverEspecialidad,
+  CUENTA_PRINCIPAL, cuentaActual, cuentaGuardada, usarCuenta, fijarCuentaActiva, existeCuenta, listarCuentas,
+  borrarCuenta, validarCuenta, comandoLogin,
 } from './sisal-core.mjs';
 import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, instalarVersion, registrarMcp, avisoActualizacion, fuenteUltimaVersion } from './sisal-update.mjs';
 import { PATRON_TOKEN, tokenEnPortapapeles, vaciarPortapapeles, crearPaginaMarcador, abrirArchivo, MARCADOR } from './sisal-marcador.mjs';
 import { obtenerTokenConNavegador } from './sisal-login.mjs';
-import { prepararNube, subirToken, repoNube, programar, listarProgramadas, cancelarProgramada, relanzarPendientesProximas } from './sisal-nube.mjs';
+import { prepararNube, subirToken, repoNube, programar, listarProgramadas, cancelarProgramada, relanzarPendientesProximas, borrarTokenNube } from './sisal-nube.mjs';
 
 /** Tras guardar un token nuevo, lo actualiza también en la nube si está configurada. */
 function actualizarTokenNube() {
@@ -20,6 +22,30 @@ function actualizarTokenNube() {
     const ids = relanzarPendientesProximas();
     if (ids.length) log(`Relancé ${ids.length} reserva(s) programada(s) que empiezan pronto: ${ids.join(', ')}`);
   } catch (e) { log(`⚠️  No pude actualizar el token en la nube: ${e.message}`); }
+}
+
+const etiquetaCuenta = (c = cuentaActual()) => (c === CUENTA_PRINCIPAL ? 'principal' : `«${c}»`);
+
+/**
+ * Tras guardar un token: lista los pacientes de la cuenta, recuerda quién es el titular y
+ * avisa si ese titular ya tiene otra cuenta guardada (¿se inició sesión con el usuario equivocado?).
+ */
+async function registrarCuenta() {
+  const afs = await ep.afiliados();
+  const c = cuentaActual();
+  const titular = (afs.find((a) => String(a.cod_paren).trim().toUpperCase() === 'A') ?? afs[0])?.nombres ?? null;
+  const cfg = loadCfg();
+  cfg.titular = titular;
+  if (!cfg.afiliado && afs.length === 1) cfg.afiliado = afs[0].cod_afiliado;
+  saveCfg(cfg);
+  console.log(`\nCuenta ${etiquetaCuenta(c)}${titular ? ` · titular: ${titular}` : ''}`);
+  tabla(afs.map((a) => ({ afiliado: a.cod_afiliado, nombre: a.nombres, parentesco: a.cod_paren })), ['afiliado', 'nombre', 'parentesco']);
+  const repetida = listarCuentas().find((x) => x.nombre !== c && titular && x.titular === titular);
+  if (repetida) {
+    console.log(`\n⚠️  La cuenta ${etiquetaCuenta(repetida.nombre)} también es de ${titular}. Si querías otra persona,`);
+    console.log(`   vuelve a correr  ${comandoLogin(c)}  e inicia sesión con SU usuario.`);
+  }
+  if (c !== cuentaGuardada()) console.log(`\nPara trabajar con esta cuenta:  sisal cuenta ${c}   (o añade  --cuenta ${c}  a cada comando)`);
 }
 
 function parseArgs(argv) {
@@ -149,10 +175,10 @@ const comandos = {
       saveToken(t);
       // No dejar el token en el portapapeles, donde cualquier programa puede leerlo.
       if (tokenEnPortapapeles() === t && vaciarPortapapeles()) log('Portapapeles vaciado.');
-      log('Token guardado. Verificando (puede tardar si el servidor está lento)…');
+      log(`Token de la cuenta ${etiquetaCuenta()} guardado. Verificando (puede tardar si el servidor está lento)…`);
       actualizarTokenNube();
       try {
-        await comandos.afiliados();
+        await registrarCuenta();
         return;
       } catch (e) {
         if (e instanceof SesionExpirada) {
@@ -169,23 +195,54 @@ const comandos = {
 
   async login(args) {
     const minutos = Number(args?.minutos ?? 10);
-    console.log('Voy a abrir una ventana del navegador en SISAL.');
-    console.log('  1) Inicia sesión y resuelve el CAPTCHA como siempre.');
+    const c = cuentaActual();
+    console.log(`Voy a abrir una ventana del navegador en SISAL para la cuenta ${etiquetaCuenta(c)}.`);
+    console.log(`  1) Inicia sesión${c === CUENTA_PRINCIPAL ? '' : ' con el usuario de ESA cuenta'} y resuelve el CAPTCHA como siempre.`);
     console.log('  2) Cuando entres, tomo el token y cierro la ventana yo solo.');
     console.log(`  (Esperaré hasta ${minutos} minutos. Ctrl+C para cancelar.)\n`);
     const t = await obtenerTokenConNavegador({
       minutos,
-      alAbrir: (nav) => log(`Abrí ${/msedge/i.test(nav) ? 'Microsoft Edge' : /chrome/i.test(nav) ? 'Google Chrome' : nav} con el perfil de sisal. Esperando tu inicio de sesión…`),
+      alAbrir: (nav) => log(`Abrí ${/msedge/i.test(nav) ? 'Microsoft Edge' : /chrome/i.test(nav) ? 'Google Chrome' : nav} con el perfil de sisal de esta cuenta. Esperando tu inicio de sesión…`),
     });
     saveToken(t);
-    log('✅ Sesión detectada; token guardado. Verificando…');
+    log(`✅ Sesión detectada; token de la cuenta ${etiquetaCuenta(c)} guardado. Verificando…`);
     actualizarTokenNube();
     try {
-      await comandos.afiliados();
+      await registrarCuenta();
     } catch (e) {
-      if (e instanceof SesionExpirada) throw new Error('El servidor rechazó el token recién obtenido. Intenta  sisal login  de nuevo.');
+      if (e instanceof SesionExpirada) throw new Error(`El servidor rechazó el token recién obtenido. Intenta  ${comandoLogin(c)}  de nuevo.`);
       console.log(`⚠️  El token quedó guardado, pero no se pudo verificar: ${e.message}`);
     }
+  },
+
+  // ---------- cuentas (un token por cuenta; cada cuenta tiene sus propios pacientes) ----------
+  async cuentas() {
+    const activa = cuentaActual();
+    tabla(listarCuentas().map((x) => ({
+      cuenta: `${x.nombre}${x.nombre === activa ? ' ★' : ''}`, titular: x.titular ?? '(sin verificar)',
+      'paciente por defecto': x.afiliado ?? '-', token: x.tieneToken ? 'guardado' : 'falta (sisal login)',
+    })), ['cuenta', 'titular', 'paciente por defecto', 'token']);
+    console.log('\n★ = cuenta en uso.  Agregar otra:  sisal login --cuenta <nombre>   Cambiar:  sisal cuenta <nombre>');
+  },
+
+  async cuenta(args) {
+    const sub = args._[1];
+    if (!sub) { console.log(`Cuenta en uso: ${cuentaActual()}   (todas:  sisal cuentas)`); return; }
+    if (sub === 'borrar') {
+      const n = validarCuenta(args._[2] ?? args.cuenta ?? '');
+      if (args.si !== true && !(await confirmar(`¿Borrar la cuenta «${n}» de esta PC (token y paciente por defecto)? Sus citas en SISAL no se tocan`))) return;
+      borrarCuenta(n);
+      let nube = false;
+      try { nube = borrarTokenNube(n); } catch {}
+      console.log(`✅ Cuenta «${n}» borrada${nube ? ' (también su token en la nube)' : ''}. Cuenta en uso: ${cuentaGuardada()}`);
+      return;
+    }
+    const n = validarCuenta(sub);
+    if (!existeCuenta(n)) throw new Error(`No existe la cuenta «${n}». Créala iniciando sesión con su usuario:  sisal login --cuenta ${n}`);
+    fijarCuentaActiva(n);
+    const x = listarCuentas().find((y) => y.nombre === n);
+    console.log(`✅ Ahora usas la cuenta ${etiquetaCuenta(n)}${x?.titular ? ` (titular: ${x.titular})` : ''}.`);
+    if (!x?.tieneToken) console.log(`   Todavía no tiene token:  sisal login${n === CUENTA_PRINCIPAL ? '' : ` --cuenta ${n}`}`);
   },
 
   // ---------- reservas programadas en la nube ----------
@@ -195,10 +252,10 @@ const comandos = {
       console.log('Preparando tu repositorio PRIVADO de programaciones en GitHub…');
       const r = await prepararNube({ repo: args.repo });
       console.log(`✅ ${r.creado ? 'Creado' : 'Listo'}: https://github.com/${r.repo}`);
-      console.log(r.token ? '   Token de SISAL subido como secret (cifrado).' : '   ⚠️  No hay token local; corre  sisal login  para subirlo.');
+      console.log(r.token ? `   Token${r.cuentas.length > 1 ? 's' : ''} de SISAL subido${r.cuentas.length > 1 ? 's' : ''} como secret cifrado (cuentas: ${r.cuentas.join(', ')}).` : '   ⚠️  No hay token local; corre  sisal login  para subirlo.');
       console.log('   Ya puedes usar:  sisal programar --cuando "AAAA-MM-DD HH:mm" --esp <especialidad> …');
     } else if (sub === 'token') {
-      console.log(subirToken() ? '✅ Token actualizado en la nube.' : 'No hay nube configurada o no hay token local.');
+      console.log(subirToken() ? `✅ Token de la cuenta ${etiquetaCuenta()} actualizado en la nube.` : 'No hay nube configurada o esta cuenta no tiene token local.');
     } else {
       const repo = repoNube();
       console.log(repo ? `Nube: https://github.com/${repo}` : 'Nube no configurada. Corre:  sisal nube preparar');
@@ -217,6 +274,7 @@ const comandos = {
       horaDesde: args['hora-desde'], horaHasta: args['hora-hasta'], durante: args.durante, cada: args.cada, hospital: args.hospital,
       confirmar: async (s, avisos) => {
         console.log('\nSe programará esta reserva AUTOMÁTICA en la nube:');
+        console.log(`  Cuenta:        ${s.cuenta}`);
         console.log(`  Paciente:      ${s.nombrePaciente} (${s.afiliado})`);
         console.log(`  Especialidad:  ${s.nombreEspecialidad}`);
         console.log(`  Médico:        ${s.nombreMedico ?? 'cualquiera'}`);
@@ -233,7 +291,7 @@ const comandos = {
     console.log(`   La tarea arranca: ${r.arranque} y espera hasta la hora exacta.`);
     console.log(`   Seguimiento: ${r.url}`);
     console.log('   El resultado llegará como issue en ese repositorio (GitHub te avisa por correo).');
-    console.log('\n   ⚠️  La sesión de SISAL vence tras 45–60 min sin uso. Ese día haz  sisal login  entre');
+    console.log(`\n   ⚠️  La sesión de SISAL vence tras 45–60 min sin uso. Ese día haz  ${comandoLogin(r.cuenta)}  entre`);
     console.log('      15 y 45 min antes de la hora programada (eso actualiza el token en la nube). Si venció,');
     console.log('      la tarea te avisa por correo 20 min antes y espera tu login hasta 10 min antes.');
     console.log(`   Cancelar:  sisal cancelar-programada --id ${r.id}`);
@@ -243,10 +301,10 @@ const comandos = {
     const { repo, programadas } = listarProgramadas();
     console.log(`Repositorio: https://github.com/${repo}\n`);
     tabla(programadas.map((p) => ({
-      id: p.id, cuando: p.cuandoLocal, estado: p.estado, paciente: p.nombrePaciente,
+      id: p.id, cuando: p.cuandoLocal, estado: p.estado, cuenta: p.cuenta, paciente: p.nombrePaciente,
       especialidad: p.nombreEspecialidad, medico: p.nombreMedico ?? '(cualquiera)',
       resultado: p.resultado ? (p.resultado.ok ? `✅ ${p.resultado.fecha} ${p.resultado.hora}` : `❌ ${p.resultado.motivo.slice(0, 40)}`) : '',
-    })), ['id', 'cuando', 'estado', 'paciente', 'especialidad', 'medico', 'resultado']);
+    })), ['id', 'cuando', 'estado', ...(programadas.some((p) => p.cuenta !== CUENTA_PRINCIPAL) ? ['cuenta'] : []), 'paciente', 'especialidad', 'medico', 'resultado']);
   },
 
   async 'cancelar-programada'(args) {
@@ -267,6 +325,7 @@ const comandos = {
 
   async afiliados() {
     const afs = await ep.afiliados();
+    if (listarCuentas().length > 1) console.log(`Pacientes de la cuenta ${etiquetaCuenta()}:`);
     tabla(afs.map((a) => ({ afiliado: a.cod_afiliado, nombre: a.nombres, parentesco: a.cod_paren })), ['afiliado', 'nombre', 'parentesco']);
     console.log('\nFija el paciente por defecto con:  sisal usar --afiliado <código>');
   },
@@ -277,7 +336,7 @@ const comandos = {
     if (args.hospital ?? args.unidad) cfg.unidad = args.hospital ?? args.unidad;
     if (args['act-med']) cfg.act_med = args['act-med'];
     saveCfg(cfg);
-    console.log('Configuración guardada:', cfg);
+    console.log(`Configuración de la cuenta ${etiquetaCuenta()} guardada:`, cfg);
   },
 
   async hospitales(args) {
@@ -418,7 +477,7 @@ const comandos = {
   sisal login                      Abre el navegador, inicias sesión y guarda el token solo
   sisal marcador                   Instala el marcador «Copiar token SISAL» en tu navegador
   sisal token                    Guarda el token de tu sesión de la web (una vez por sesión)
-  sisal afiliados                  Lista los pacientes de tu cuenta (titular y familiares)
+  sisal afiliados                  Lista los pacientes de la cuenta (titular y familiares)
   sisal usar --afiliado <cod> [--hospital 721]   Fija paciente/hospital por defecto
   sisal hospitales                 Lista hospitales (721 = Hospital Central FAP)
   sisal especialidades             Lista especialidades y sus códigos
@@ -433,6 +492,13 @@ const comandos = {
   sisal anular --cita <código> [--si]       Anula una cita (pide confirmación)
   sisal pdf --cita <código>        Descarga el comprobante PDF de una cita
 
+  Varias cuentas (cada cuenta = un usuario de SISAL = un token, con sus propios pacientes):
+  sisal login --cuenta <nombre>    Agrega otra cuenta (inicias sesión con SU usuario)
+  sisal cuentas                    Lista las cuentas guardadas (★ = en uso)
+  sisal cuenta <nombre>            Cambia la cuenta en uso ("principal" = la primera)
+  sisal cuenta borrar <nombre>     Borra una cuenta de esta PC
+  --cuenta <nombre>                Usa otra cuenta solo en ese comando, p. ej.  sisal citas --cuenta esposa
+
   Reservas programadas en la nube (funcionan con la PC apagada; requieren git y gh):
   sisal nube preparar              Crea tu repositorio PRIVADO de programaciones y sube el token
   sisal programar --cuando "AAAA-MM-DD HH:mm" --esp <nombre> [--medico …] [--paciente …]
@@ -445,13 +511,13 @@ const comandos = {
   sisal instalar-mcp               Registra el servidor MCP en Claude Code
 
 Filtros: --medico <cod o parte del nombre>  --desde AAAA-MM-DD  --hasta AAAA-MM-DD  --turno mañana|tarde
-Comunes: --afiliado <cod>  --hospital <cod>  --act-med 01
+Comunes: --cuenta <nombre>  --afiliado <cod>  --hospital <cod>  --act-med 01
 
 English aliases (both languages work):
   help · patients · use · hospitals · specialties · doctors · slots · book · watch
   appointments · history · cancel · schedule · scheduled · unschedule · cloud setup
-  bookmark · update · install-mcp · login · token · pdf · version
-  --specialty --doctor --shift morning|afternoon --from --to --time-from --time-to
+  bookmark · update · install-mcp · login · token · pdf · version · accounts · account [remove]
+  --account --specialty --doctor --shift morning|afternoon --from --to --time-from --time-to
   --when --duration --every --patient --affiliate --appointment --time --yes --all
   Ej.: sisal slots --specialty cardiologia --shift morning
        sisal schedule --when "2026-11-27 08:59" --specialty cardiologia --doctor perez --patient garcia`);
@@ -464,11 +530,12 @@ const ALIAS_COMANDOS = {
   doctors: 'medicos', slots: 'cupos', book: 'reservar', watch: 'cazar', appointments: 'citas', history: 'historial',
   cancel: 'anular', schedule: 'programar', scheduled: 'programadas', unschedule: 'cancelar-programada',
   cloud: 'nube', bookmark: 'marcador', update: 'actualizar', 'install-mcp': 'instalar-mcp',
+  accounts: 'cuentas', account: 'cuenta',
 };
-const ALIAS_SUBCOMANDOS = { nube: { setup: 'preparar', status: 'estado' } };
+const ALIAS_SUBCOMANDOS = { nube: { setup: 'preparar', status: 'estado' }, cuenta: { remove: 'borrar', delete: 'borrar' } };
 const ALIAS_OPCIONES = {
   specialty: 'esp', doctor: 'medico', shift: 'turno', from: 'desde', to: 'hasta', 'time-from': 'hora-desde', 'time-to': 'hora-hasta',
-  when: 'cuando', duration: 'durante', every: 'cada', patient: 'paciente', affiliate: 'afiliado', appointment: 'cita',
+  account: 'cuenta', when: 'cuando', duration: 'durante', every: 'cada', patient: 'paciente', affiliate: 'afiliado', appointment: 'cita',
   time: 'hora', yes: 'si', all: 'todas', pages: 'paginas', minutes: 'minutos', code: 'codigo', 'no-open': 'no-abrir', force: 'forzar',
 };
 const ALIAS_TURNOS = { morning: 'mañana', afternoon: 'tarde' };
@@ -487,6 +554,13 @@ const args = traducirArgs(parseArgs(process.argv.slice(2)));
 const cmd = args._[0] ?? 'menu';
 const fn = comandos[cmd] ?? comandos.ayuda;
 try {
+  // --cuenta <nombre>: usar otra cuenta solo en este comando. login/token la crean si no existe.
+  if (typeof args.cuenta === 'string' && !(cmd === 'cuenta' && args._[1] === 'borrar')) {
+    const n = usarCuenta(args.cuenta);
+    if (!existeCuenta(n) && !['login', 'token'].includes(cmd)) {
+      throw new Error(`No existe la cuenta «${n}». Créala iniciando sesión con su usuario:  sisal login --cuenta ${n}`);
+    }
+  } else if (args.cuenta === true) throw new Error('Falta el nombre después de --cuenta, p. ej.  --cuenta esposa');
   // En el menú el aviso de versión va al principio; en los comandos, al final.
   if (cmd === 'menu') {
     const aviso = await avisoActualizacion();

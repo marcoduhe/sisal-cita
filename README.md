@@ -94,7 +94,9 @@ Escribe solo `sisal` y te guía paso a paso, sin códigos que memorizar:
   5) Anular una cita
   6) Descargar comprobante PDF
   7) Cambiar paciente por defecto
-  8) Renovar token de sesión
+  8) Cambiar de cuenta / agregar otra cuenta de SISAL
+  9) Renovar token de sesión
+ 10) Instalar el marcador «Copiar token SISAL»
   0) Salir
 ```
 
@@ -104,7 +106,38 @@ Las listas se eligen por número o escribiendo parte del nombre para filtrar (po
 Debajo del título se muestra el estado de la sesión: *vigente ✓* (con el paciente por
 defecto), *VENCIDA ✗* o *no hay ninguna guardada*. Si no hay sesión o venció, el menú
 ofrece agregar o renovar el token ahí mismo. Si el servidor tarda más de 20 s, la sesión
-aparece como *sin verificar* y se comprueba al usarla.
+aparece como *sin verificar* y se comprueba al usarla. Si tienes más de una cuenta
+guardada, arriba se ve también con qué cuenta estás trabajando.
+
+## Varias cuentas
+
+Hay que distinguir dos cosas:
+
+- **Cuenta**: un usuario de SISAL con su propio inicio de sesión. Cada cuenta tiene su
+  propio **token**.
+- **Paciente**: cada persona que aparece *dentro* de una cuenta (titular, cónyuge, hijos,
+  padres). Se elige con `sisal usar --afiliado` o con `--paciente`, y **no** necesita
+  cuenta aparte.
+
+Solo necesitas otra cuenta cuando otra persona entra a SISAL con **su** usuario. Por
+ejemplo, otro titular de la FAP.
+
+```powershell
+sisal login --cuenta esposa       # agrega una cuenta: inicias sesión con SU usuario
+sisal cuentas                     # lista las cuentas (★ = la que está en uso)
+sisal cuenta esposa               # cambia la cuenta en uso ("principal" = la primera)
+sisal citas --cuenta esposa       # usa otra cuenta solo en este comando
+sisal cuenta borrar esposa        # la borra de esta PC (sus citas en SISAL no se tocan)
+```
+
+- **Qué tiene cada cuenta:** su token, su paciente por defecto y su propio perfil de
+  navegador para `sisal login`. Así la sesión de una cuenta nunca se cuela en otra.
+- **Dónde se guarda:** la cuenta principal sigue en `~/.sisal-cita/token`; las demás, en
+  `~/.sisal-cita/cuentas/<nombre>/`.
+- **Aviso de usuario repetido:** al iniciar sesión, si el titular ya tiene otra cuenta
+  guardada, sisal te avisa. Normalmente significa que entraste con el usuario equivocado.
+- **Varias a la vez:** SISAL acepta varias sesiones abiertas al mismo tiempo, así que puedes
+  vigilar o programar reservas de dos cuentas en paralelo.
 
 ## Comandos
 
@@ -140,6 +173,7 @@ Ninguno requiere acentos ni "ñ": `--turno manana` también vale.
 | `citas`, `historial`, `anular`, `pdf` | `appointments`, `history`, `cancel`, `pdf` |
 | `programar`, `programadas`, `cancelar-programada`, `nube preparar` | `schedule`, `scheduled`, `unschedule`, `cloud setup` |
 | `marcador`, `actualizar`, `instalar-mcp`, `ayuda` | `bookmark`, `update`, `install-mcp`, `help` |
+| `cuentas`, `cuenta <nombre>`, `cuenta borrar`, `--cuenta` | `accounts`, `account <name>`, `account remove`, `--account` |
 | `--esp`, `--medico`, `--paciente`, `--afiliado`, `--cita` | `--specialty`, `--doctor`, `--patient`, `--affiliate`, `--appointment` |
 | `--turno mañana\|tarde` | `--shift morning\|afternoon` |
 | `--desde`, `--hasta`, `--hora-desde`, `--hora-hasta` | `--from`, `--to`, `--time-from`, `--time-to` |
@@ -168,11 +202,16 @@ Cómo funciona:
   `--durante` minutos (60 por defecto) y reserva la **primera hora libre** que cumpla los filtros.
   Filtros: `--turno`, `--desde`/`--hasta` (fecha) y `--hora-desde`/`--hora-hasta`.
 - El resultado llega como **issue** en el repositorio, y GitHub te avisa por correo.
+- **Con varias cuentas:** cada programación guarda su cuenta y usa el token de esa cuenta.
+  En la nube, la principal usa el secret `SISAL_TOKEN` y cada cuenta adicional usa
+  `SISAL_TOKEN_<CUENTA>` (por ejemplo `SISAL_TOKEN_ESPOSA`). Para programar con otra cuenta:
+  `sisal programar --cuenta esposa …`.
 
 > ⚠️ **La sesión de SISAL vence tras 45–60 min sin uso**. Medido el 24/11/2026: vigente tras
 > 15, 30 y 45 min, vencida tras 60 min; cada consulta reinicia el contador. El día de la
 > reserva haz `sisal login` **entre 15 y 45 min antes**: actualiza el token en la nube y relanza
-> las programaciones que empiezan pronto. Si la sesión venció, la tarea te avisa por correo
+> las programaciones que empiezan pronto. Con varias cuentas, hazlo **con cada una**
+> (`sisal login --cuenta esposa`), porque cada sesión vence por su lado. Si la sesión venció, la tarea te avisa por correo
 > 20 min antes y la de respaldo (10 min antes) usa el token nuevo. sisal-cita **no** mantiene
 > viva la sesión con consultas automáticas: eso evadiría el límite de inactividad de la FAP.
 
@@ -195,9 +234,15 @@ Agrega `sisal-cita` a `mcpServers` en `~/.claude.json` y guarda antes una copia
 
 Herramientas: `sisal_afiliados`, `sisal_usar`, `sisal_hospitales`, `sisal_especialidades`,
 `sisal_medicos`, `sisal_buscar_cupos`, `sisal_reservar`, `sisal_mis_citas`, `sisal_historial`,
-`sisal_anular`, `sisal_pdf_cita` y `sisal_version`. `sisal_reservar` y `sisal_anular` exigen
+`sisal_anular`, `sisal_pdf_cita`, `sisal_programar`, `sisal_programadas`,
+`sisal_cancelar_programada`, `sisal_cuentas` y `sisal_version`. `sisal_reservar` y `sisal_anular` exigen
 `confirmado_por_usuario: true`, así que Claude te pregunta antes de hacerlo. Para vigilar
 cupos durante horas, usa `sisal cazar` en una terminal.
+
+Con varias cuentas, `sisal_cuentas` las lista. Las demás herramientas aceptan `cuenta`
+(por ejemplo *"mira las citas de la cuenta esposa"*), y las llamadas de cuentas distintas
+pueden ir en paralelo sin mezclar tokens. Las cuentas nuevas se agregan en una terminal con
+`sisal login --cuenta <nombre>`.
 
 ## Certificado TLS
 

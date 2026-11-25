@@ -10,7 +10,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DIR, TOKEN_FILE, ep, loadCfg, saveCfg, norm, contexto } from './sisal-core.mjs';
+import {
+  DIR, ep, loadCfg, loadCfgGeneral, saveCfgGeneral, norm, contexto,
+  CUENTA_PRINCIPAL, cuentaActual, archivoToken, secretCuenta, listarCuentas, comandoLogin,
+} from './sisal-core.mjs';
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
 const CLON = join(DIR, 'nube');
@@ -27,7 +30,7 @@ function ejecutar(cmd, args, { cwd, input, permitirFallo = false } = {}) {
 const gh = (args, op) => ejecutar('gh', args, op);
 const git = (args, op = {}) => ejecutar('git', args, { cwd: CLON, ...op });
 
-export function repoNube() { return loadCfg().nube?.repo ?? null; }
+export function repoNube() { return loadCfgGeneral().nube?.repo ?? null; }
 
 // ---------- preparar ----------
 /** Crea (si hace falta) el repo privado, lo clona, copia el código y sube el token. */
@@ -47,10 +50,10 @@ export async function prepararNube({ repo } = {}) {
     rmSync(CLON, { recursive: true, force: true });
     gh(['repo', 'clone', repo, CLON]);
   }
-  saveCfg({ ...loadCfg(), nube: { repo } });
+  saveCfgGeneral({ ...loadCfgGeneral(), nube: { repo } });
   sincronizarCodigo('Actualizar código de sisal-cita');
-  const token = subirToken();
-  return { repo, creado, token };
+  const cuentas = listarCuentas().filter((c) => c.tieneToken && subirToken(c.nombre)).map((c) => c.nombre);
+  return { repo, creado, token: cuentas.length > 0, cuentas };
 }
 
 function asegurarClon() {
@@ -83,19 +86,31 @@ function sincronizarCodigo(mensaje) {
     'Lo gestiona el comando `sisal`: `sisal programar`, `sisal programadas`, `sisal cancelar-programada`.', '',
     '- `programadas/<id>.json`: filtros de cada programación', '- `programadas/<id>.resultado.json`: resultado',
     '- `.github/workflows/prog-<id>.yml`: tarea que se despierta a la hora indicada', '',
-    '**Mantén este repositorio privado**: tiene datos de tus citas y el secret `SISAL_TOKEN`.', '',
+    '**Mantén este repositorio privado**: tiene datos de tus citas y los secrets `SISAL_TOKEN` (cuenta principal)',
+    'y `SISAL_TOKEN_<CUENTA>` (uno por cada cuenta adicional de SISAL).', '',
   ].join('\n'));
   mkdirSync(join(CLON, 'programadas'), { recursive: true });
   if (!existsSync(join(CLON, 'programadas', '.gitkeep'))) writeFileSync(join(CLON, 'programadas', '.gitkeep'), '');
   return commitYPush(mensaje);
 }
 
-/** Sube el token local como secret SISAL_TOKEN (sin mostrarlo). Devuelve false si no hay nube o token. */
-export function subirToken() {
+/**
+ * Sube el token local de la cuenta como secret (SISAL_TOKEN o SISAL_TOKEN_<CUENTA>), sin mostrarlo.
+ * Devuelve false si no hay nube o la cuenta no tiene token.
+ */
+export function subirToken(cuenta = cuentaActual()) {
   const repo = repoNube();
-  if (!repo || !existsSync(TOKEN_FILE)) return false;
-  gh(['secret', 'set', 'SISAL_TOKEN', '-R', repo], { input: readFileSync(TOKEN_FILE, 'utf8').trim() });
+  const f = archivoToken(cuenta);
+  if (!repo || !existsSync(f)) return false;
+  gh(['secret', 'set', secretCuenta(cuenta), '-R', repo], { input: readFileSync(f, 'utf8').trim() });
   return true;
+}
+
+/** Quita de la nube el secret de una cuenta borrada. */
+export function borrarTokenNube(cuenta) {
+  const repo = repoNube();
+  if (!repo || cuenta === CUENTA_PRINCIPAL) return false;
+  return gh(['secret', 'delete', secretCuenta(cuenta), '-R', repo], { permitirFallo: true }) !== null;
 }
 
 // ---------- resolver nombres → códigos ----------
@@ -153,7 +168,7 @@ export function parsearCuando(s) {
 const local = (ms) => new Date(ms).toLocaleString('es-PE', { timeZone: 'America/Lima', hour12: false, dateStyle: 'full', timeStyle: 'short' });
 const cronUTC = (ms) => { const d = new Date(ms); return `${d.getUTCMinutes()} ${d.getUTCHours()} ${d.getUTCDate()} ${d.getUTCMonth() + 1} *`; };
 
-function workflow(id, crons, timeoutMin) {
+function workflow(id, crons, timeoutMin, secret) {
   return `# Generado por sisal-cita. Para cancelar:  sisal cancelar-programada --id ${id}
 name: "reserva ${id}"
 on:
@@ -177,7 +192,7 @@ jobs:
           node-version: 24
       - name: Reservar
         env:
-          SISAL_TOKEN: \${{ secrets.SISAL_TOKEN }}
+          SISAL_TOKEN: \${{ secrets.${secret} }}
           GH_TOKEN: \${{ github.token }}
         run: node nube/ejecutar.mjs ${id}
 `;
@@ -195,13 +210,14 @@ export async function programar(e) {
   if (inicio < ahora - 60_000) throw new Error(`Esa hora ya pasó (${local(inicio)}).`);
   const durante = Math.min(300, Math.max(5, Number(e.durante ?? 60)));
   const cada = Math.max(30, Number(e.cada ?? 30));
+  const cuenta = cuentaActual();
   const r = await resolverProgramacion(e);
 
   const fecha = new Date(inicio).toLocaleString('sv-SE', { timeZone: 'America/Lima' }).replace(/[-: ]/g, '').slice(0, 12);
   const id = `${fecha}-${r.esp.codigo}-${Math.random().toString(36).slice(2, 6)}`;
   const resumen = `${r.esp.consultorio}${r.nombreMedico ? ` con ${r.nombreMedico}` : ''} para ${r.pac.nombres} — ${local(inicio)}`;
   const spec = {
-    id, estado: 'pendiente', creada: new Date(ahora).toISOString(),
+    id, estado: 'pendiente', creada: new Date(ahora).toISOString(), cuenta,
     cuando: new Date(inicio).toISOString(), cuandoLocal: local(inicio), durante, cada,
     afiliado: r.pac.cod_afiliado, nombrePaciente: r.pac.nombres, unidad: r.c.unidad, act_med: r.c.act_med,
     esp: r.esp.codigo, nombreEspecialidad: r.esp.consultorio, medico: r.medico, nombreMedico: r.nombreMedico,
@@ -220,9 +236,9 @@ export async function programar(e) {
   sincronizarCodigo('Actualizar código de sisal-cita');
   writeFileSync(join(CLON, 'programadas', `${id}.json`), JSON.stringify(spec, null, 2));
   mkdirSync(join(CLON, '.github', 'workflows'), { recursive: true });
-  writeFileSync(join(CLON, '.github', 'workflows', `prog-${id}.yml`), workflow(id, crons, timeoutMin));
+  writeFileSync(join(CLON, '.github', 'workflows', `prog-${id}.yml`), workflow(id, crons, timeoutMin, secretCuenta(cuenta)));
   commitYPush(`Programar ${id}: ${resumen}`);
-  subirToken();
+  if (!subirToken(cuenta)) r.avisos.push(`La cuenta "${cuenta}" no tiene token guardado: corre  ${comandoLogin(cuenta)}  antes de la hora.`);
 
   let lanzadaYa = false;
   if (faltaMin <= 25) {
@@ -233,24 +249,24 @@ export async function programar(e) {
     if (!lanzadaYa) r.avisos.push('No pude lanzar la tarea de inmediato; lánzala desde la pestaña Actions del repositorio.');
   }
   return {
-    id, repo, resumen, spec, avisos: r.avisos, lanzadaYa,
+    id, repo, resumen, spec, cuenta, avisos: r.avisos, lanzadaYa,
     arranque: faltaMin > 25 ? `${local(inicio - 20 * 60_000)} (y de respaldo ${local(inicio - 10 * 60_000)})` : 'ahora mismo',
     url: `https://github.com/${repo}/actions`,
   };
 }
 
 /**
- * Tras renovar el token: relanza las programaciones pendientes que empiezan pronto (o cuya
- * ventana sigue abierta) y no tienen una tarea corriendo o en cola. Devuelve los ids relanzados.
+ * Tras renovar el token de una cuenta: relanza sus programaciones pendientes que empiezan pronto
+ * (o cuya ventana sigue abierta) y no tienen una tarea corriendo o en cola. Devuelve los ids relanzados.
  */
-export function relanzarPendientesProximas() {
+export function relanzarPendientesProximas(cuenta = cuentaActual()) {
   const repo = repoNube();
   if (!repo) return [];
   const { programadas } = listarProgramadas();
   const ahora = Date.now();
   const relanzadas = [];
   for (const p of programadas) {
-    if (p.estado !== 'pendiente' || p.resultado) continue;
+    if (p.estado !== 'pendiente' || p.resultado || p.cuenta !== cuenta) continue;
     const ini = Date.parse(p.cuando), fin = ini + p.durante * 60_000;
     if (ini - ahora > 25 * 60_000 || ahora > fin) continue;
     const activas = ['in_progress', 'queued'].some((st) =>
@@ -269,7 +285,7 @@ export function listarProgramadas() {
   const programadas = readdirSync(dir).filter((f) => /^[\w-]+\.json$/.test(f) && !f.endsWith('.resultado.json')).map((f) => {
     const s = JSON.parse(readFileSync(join(dir, f), 'utf8'));
     const rf = join(dir, `${s.id}.resultado.json`);
-    return { ...s, resultado: existsSync(rf) ? JSON.parse(readFileSync(rf, 'utf8')) : null };
+    return { ...s, cuenta: s.cuenta ?? CUENTA_PRINCIPAL, resultado: existsSync(rf) ? JSON.parse(readFileSync(rf, 'utf8')) : null };
   }).sort((a, b) => a.cuando.localeCompare(b.cuando));
   return { repo, programadas };
 }

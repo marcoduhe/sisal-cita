@@ -4,11 +4,10 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DIR, log, sleep } from './sisal-core.mjs';
+import { log, sleep, perfilNavegador } from './sisal-core.mjs';
 import { PATRON_TOKEN } from './sisal-marcador.mjs';
 
 const LOGIN_URL = 'https://sisal.fap.mil.pe/auth/login';
-const PERFIL = join(DIR, 'navegador'); // separado de tu Edge/Chrome normal
 
 function buscarNavegador() {
   const env = process.env;
@@ -59,6 +58,8 @@ function enviar(wsUrl, method) {
 export async function obtenerTokenConNavegador({ minutos = 10, alAbrir } = {}) {
   const nav = buscarNavegador();
   if (!nav) throw new Error('No encontré Microsoft Edge ni Google Chrome. Usa el marcador:  sisal marcador');
+  // Perfil propio por cuenta, separado de tu Edge/Chrome normal: una cuenta no ve la sesión de otra.
+  const PERFIL = perfilNavegador();
   mkdirSync(PERFIL, { recursive: true });
   const archivoPuerto = join(PERFIL, 'DevToolsActivePort');
   rmSync(archivoPuerto, { force: true });

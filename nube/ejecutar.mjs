@@ -5,10 +5,11 @@
 // Lee programadas/<id>.json, espera hasta la hora indicada, busca cupos con esos filtros y
 // reserva la primera hora libre. Guarda el resultado en programadas/<id>.resultado.json,
 // lo sube al repositorio y abre un issue (GitHub avisa por correo al dueño).
-// El token llega por la variable de entorno SISAL_TOKEN (secret del repositorio).
+// El token llega por la variable de entorno SISAL_TOKEN, tomada del secret de la cuenta de la
+// programación (SISAL_TOKEN para la principal, SISAL_TOKEN_<CUENTA> para las demás).
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { buscarCupos, reservar, SesionExpirada, sleep, ep } from '../sisal-core.mjs';
+import { buscarCupos, reservar, SesionExpirada, sleep, ep, CUENTA_PRINCIPAL } from '../sisal-core.mjs';
 
 const id = process.argv[2];
 if (!id || !/^[\w-]+$/.test(id)) { console.error('Falta el id de la programación.'); process.exit(2); }
@@ -39,7 +40,7 @@ function publicar(resultado, spec) {
     : `❌ Sin reserva: ${spec.resumen}`;
   const cuerpo = resultado.ok
     ? [`**Cita reservada** (código \`${resultado.sec_cita ?? '?'}\`)`, '',
-      `- Paciente: ${spec.nombrePaciente}`, `- Especialidad: ${spec.nombreEspecialidad}`,
+      `- Cuenta: ${cuenta}`, `- Paciente: ${spec.nombrePaciente}`, `- Especialidad: ${spec.nombreEspecialidad}`,
       `- Médico: ${resultado.medico}`, `- Fecha y hora: ${resultado.fecha} ${resultado.hora} (${resultado.turno})`, '',
       'Revisa y descarga el comprobante con `sisal citas` / `sisal pdf`, o en la web de SISAL.'].join('\n')
     : [`No se consiguió reservar.`, '', `Motivo: ${resultado.motivo}`, '',
@@ -51,6 +52,9 @@ function publicar(resultado, spec) {
 
 if (!existsSync(ARCH)) { log(`La programación ${id} ya no existe (¿cancelada?). Nada que hacer.`); process.exit(0); }
 const spec = JSON.parse(readFileSync(ARCH, 'utf8'));
+const cuenta = spec.cuenta ?? CUENTA_PRINCIPAL;
+const login = cuenta === CUENTA_PRINCIPAL ? '`sisal login`' : `\`sisal login --cuenta ${cuenta}\``;
+const deCuenta = cuenta === CUENTA_PRINCIPAL ? '' : ` (cuenta «${cuenta}»)`;
 if (spec.estado !== 'pendiente' || existsSync(RES)) { log(`La programación ${id} ya se ejecutó (${spec.estado}).`); process.exit(0); }
 
 const inicio = Date.parse(spec.cuando);
@@ -60,7 +64,7 @@ if (Date.now() > fin) {
   process.exit(1);
 }
 if (!process.env.SISAL_TOKEN) {
-  publicar({ ok: false, motivo: 'El repositorio no tiene el secret SISAL_TOKEN. Corre `sisal login` en tu PC.', intentos: 0 }, spec);
+  publicar({ ok: false, motivo: `El repositorio no tiene el token de la cuenta «${cuenta}». Corre ${login} en tu PC.`, intentos: 0 }, spec);
   process.exit(1);
 }
 
@@ -74,14 +78,14 @@ try {
   if (!(e instanceof SesionExpirada)) throw e;
   const quedaMin = Math.round((inicio - Date.now()) / 60_000);
   if (quedaMin > 2) {
-    const titulo = `⚠️ Sesión vencida: haz sisal login antes de las ${new Date(inicio).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit', hour12: false })}`;
-    const cuerpo = `La reserva programada **${spec.resumen}** empieza en ${quedaMin} min, pero la sesión de SISAL venció.\n\n` +
-      'En tu PC corre `sisal login`: actualiza el token en la nube y la tarea de respaldo lo usará. La programación sigue pendiente.';
+    const titulo = `⚠️ Sesión vencida${deCuenta}: haz ${login.replaceAll('`', '')} antes de las ${new Date(inicio).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit', hour12: false })}`;
+    const cuerpo = `La reserva programada **${spec.resumen}** empieza en ${quedaMin} min, pero la sesión de SISAL${deCuenta} venció.\n\n` +
+      `En tu PC corre ${login}: actualiza el token en la nube y la tarea de respaldo lo usará. La programación sigue pendiente.`;
     try { execFileSync('gh', ['issue', 'create', '--title', titulo, '--body', cuerpo], { stdio: 'inherit' }); } catch {}
     log('Sesión vencida: avisé y dejo la programación pendiente para la tarea de respaldo.');
     process.exit(1);
   }
-  publicar({ ok: false, motivo: 'La sesión de SISAL venció y no hubo tiempo de renovarla. Haz `sisal login` en tu PC y vuelve a programar.', intentos: 0 }, spec);
+  publicar({ ok: false, motivo: `La sesión de SISAL${deCuenta} venció y no hubo tiempo de renovarla. Haz ${login} en tu PC y vuelve a programar.`, intentos: 0 }, spec);
   process.exit(1);
 }
 
@@ -117,7 +121,7 @@ while (Date.now() < fin) {
     }
   } catch (e) {
     if (e instanceof SesionExpirada) {
-      publicar({ ok: false, motivo: 'La sesión de SISAL venció. Haz `sisal login` en tu PC (actualiza el token en la nube) y vuelve a programar.', intentos }, spec);
+      publicar({ ok: false, motivo: `La sesión de SISAL${deCuenta} venció. Haz ${login} en tu PC (actualiza el token en la nube) y vuelve a programar.`, intentos }, spec);
       process.exit(1);
     }
     ultimoError = e.message;

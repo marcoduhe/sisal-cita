@@ -1,7 +1,8 @@
 // Menú interactivo de `sisal`: guía paso a paso sin tener que saber códigos ni comandos.
 import {
   SesionExpirada, ep, contexto, buscarCupos, loadCfg, saveCfg, norm,
-  misCitas, guardarPdfCita, TOKEN_FILE, estadoSesion,
+  misCitas, guardarPdfCita, archivoToken, estadoSesion,
+  CUENTA_PRINCIPAL, cuentaActual, listarCuentas, fijarCuentaActiva, validarCuenta, existeCuenta, conCuenta,
 } from './sisal-core.mjs';
 import { existsSync } from 'node:fs';
 import { VERSION } from './sisal-update.mjs';
@@ -190,12 +191,61 @@ export async function menu({ ask, confirmar, confirmarSi, tabla, comandos, mostr
     console.log(`✅ Paciente por defecto: ${pac.nombres} (${parentesco(pac.cod_paren)}) · Afiliado: ${pac.cod_afiliado}`);
   }
 
+  // ---------- cuentas (cada cuenta = un usuario de SISAL = un token, con sus propios pacientes) ----------
+  async function cambiarCuenta() {
+    const activa = cuentaActual();
+    const cuentas = listarCuentas();
+    const NUEVA = { nombre: null };
+    const lista = [...cuentas, NUEVA];
+    const etiqueta = (x) => x === NUEVA
+      ? 'Agregar otra cuenta (otro usuario de SISAL)'
+      : `${x.nombre}${x.titular ? ` · titular: ${x.titular}` : ''}${x.tieneToken ? '' : ' · sin token'}`;
+    const elegida = await elegir('¿Con qué cuenta quieres trabajar?', lista, etiqueta, { porDefecto: cuentas.find((x) => x.nombre === activa) });
+    if (!elegida) return;
+    let nombre = elegida.nombre;
+    if (elegida === NUEVA) {
+      console.log('\nUna cuenta es otro usuario de SISAL (otra persona con su propio inicio de sesión).');
+      console.log('Los familiares de TU cuenta no necesitan cuenta aparte: elígelos en «Cambiar paciente».');
+      for (;;) {
+        const r = await preguntar('Nombre corto para la cuenta (p. ej. esposa, papa; Enter = cancelar): ');
+        if (!r) return;
+        try { nombre = validarCuenta(r); } catch (e) { console.log(e.message); continue; }
+        if (existeCuenta(nombre)) { console.log(`Ya existe la cuenta «${nombre}»; elígela de la lista.`); return; }
+        break;
+      }
+      try {
+        await conCuenta(nombre, () => comandos.login());
+      } catch (e) {
+        if (e === SALIR) throw e;
+        console.log(`\n❌ ${e instanceof SesionExpirada ? 'El servidor rechazó ese token.' : e.message}`);
+        return;
+      }
+    }
+    if (nombre === activa) return;
+    fijarCuentaActiva(nombre);
+    afiliadosCache = null;
+    console.log(`\n✅ Ahora usas la cuenta «${nombre}».`);
+    await verificarSesion();
+    if (['vencida', 'sin-token'].includes(sesion.estado)) {
+      console.log(sesion.estado === 'vencida' ? 'Su sesión de SISAL venció.' : 'Esta cuenta todavía no tiene sesión guardada.');
+      if (await confirmar('¿Iniciar sesión ahora con esta cuenta?')) await renovarToken();
+    }
+  }
+
   // ---------- estado de la sesión ----------
   let sesion = null; // resultado de estadoSesion()
   async function verificarSesion() {
     console.log('⏳ Verificando tu sesión…');
     sesion = await estadoSesion();
     if (sesion.afiliados) afiliadosCache = sesion.afiliados;
+  }
+  const num = (f) => opciones.findIndex((o) => o.f === f) + 1;
+  function lineaCuenta() {
+    const cuentas = listarCuentas();
+    if (cuentas.length < 2) return null; // con una sola cuenta no hace falta mostrarla
+    const c = cuentaActual();
+    const t = cuentas.find((x) => x.nombre === c)?.titular;
+    return ` Cuenta: ${c}${t ? ` (${t})` : ''}   ·   ${cuentas.length} cuentas guardadas (elige ${num(cambiarCuenta)} para cambiar)`;
   }
   function lineaSesion() {
     switch (sesion?.estado) {
@@ -204,10 +254,10 @@ export async function menu({ ask, confirmar, confirmarSi, tabla, comandos, mostr
         const def = afiliadosCache?.find((a) => a.cod_afiliado === cod);
         if (def) return ` Sesión: vigente ✓   ·   Paciente: ${def.nombres} (${parentesco(def.cod_paren)}) · Afiliado: ${def.cod_afiliado}`;
         if (cod) return ` Sesión: vigente ✓   ·   Afiliado: ${cod}`;
-        return ' Sesión: vigente ✓   ·   Sin paciente por defecto (elige 7)';
+        return ` Sesión: vigente ✓   ·   Sin paciente por defecto (elige ${num(cambiarPaciente)})`;
       }
-      case 'vencida': return ' Sesión: VENCIDA ✗  → elige 8 para renovarla';
-      case 'sin-token': return ' Sesión: no hay ninguna guardada  → elige 8 para agregarla';
+      case 'vencida': return ` Sesión: VENCIDA ✗  → elige ${num(renovarToken)} para renovarla`;
+      case 'sin-token': return ` Sesión: no hay ninguna guardada  → elige ${num(renovarToken)} para agregarla`;
       default: return ` Sesión: sin verificar (${sesion?.motivo ?? 'sin datos'}); se comprobará al usarla`;
     }
   }
@@ -236,13 +286,16 @@ export async function menu({ ask, confirmar, confirmarSi, tabla, comandos, mostr
     { n: 'Anular una cita', f: anular },
     { n: 'Descargar comprobante PDF', f: pdf },
     { n: 'Cambiar paciente por defecto', f: cambiarPaciente },
+    { n: 'Cambiar de cuenta / agregar otra cuenta de SISAL', f: cambiarCuenta },
     { n: 'Renovar token de sesión', f: renovarToken },
     { n: 'Instalar el marcador «Copiar token SISAL»', f: () => comandos.marcador() },
   ];
 
   try {
-    if (!existsSync(TOKEN_FILE) && !process.env.SISAL_TOKEN) {
-      console.log('Todavía no hay una sesión guardada. Vamos a iniciar sesión primero.');
+    if (!existsSync(archivoToken()) && !process.env.SISAL_TOKEN) {
+      console.log(cuentaActual() === CUENTA_PRINCIPAL
+        ? 'Todavía no hay una sesión guardada. Vamos a iniciar sesión primero.'
+        : `La cuenta «${cuentaActual()}» todavía no tiene sesión guardada. Vamos a iniciar sesión primero.`);
       await renovarToken(); // ya verifica la sesión al terminar
     } else await verificarSesion();
     if (sesion.estado === 'vencida') {
@@ -252,9 +305,11 @@ export async function menu({ ask, confirmar, confirmarSi, tabla, comandos, mostr
     for (;;) {
       linea();
       console.log(` SISAL FAP · citas   (sisal-cita v${VERSION})`);
+      const lc = lineaCuenta();
+      if (lc) console.log(lc);
       console.log(lineaSesion());
       linea();
-      opciones.forEach((o, i) => console.log(`  ${i + 1}) ${o.n}`));
+      opciones.forEach((o, i) => console.log(` ${String(i + 1).padStart(2)}) ${o.n}`));
       console.log('  0) Salir');
       const r = await preguntar('\n¿Qué quieres hacer? ');
       if (r === '0' || norm(r) === 'salir') break;

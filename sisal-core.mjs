@@ -2,7 +2,8 @@
 // El login de la web tiene reCAPTCHA: aquí NO se inicia sesión, se reutiliza
 // el token de una sesión abierta en el navegador (guardado con `sisal token`).
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,8 +21,7 @@ try {
 
 export const BASE = 'https://sisalback.fap.mil.pe/api/v1/';
 export const DIR = join(homedir(), '.sisal-cita');
-export const TOKEN_FILE = join(DIR, 'token');
-export const CFG_FILE = join(DIR, 'config.json');
+export const CFG_FILE = join(DIR, 'config.json'); // configuración general (nube) y de la cuenta principal
 const TIMEOUT_MS = 180_000; // el servidor llega a tardar 80+ s en horas pico
 
 export class SesionExpirada extends Error {}
@@ -31,21 +31,91 @@ export const norm = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, 
 const hora = () => new Date().toLocaleTimeString('es-PE', { hour12: false });
 export const log = (...a) => console.error(`[${hora()}]`, ...a); // stderr: no ensucia stdout del MCP
 
-export function loadCfg() {
-  try { return JSON.parse(readFileSync(CFG_FILE, 'utf8')); } catch { return {}; }
+// ---------- cuentas ----------
+// Una CUENTA es un inicio de sesión en SISAL (un token). Dentro de cada cuenta están sus
+// PACIENTES (afiliados: titular y familiares), que se eligen con `sisal usar --afiliado`.
+// La cuenta «principal» usa ~/.sisal-cita/{token,config.json}; las demás, ~/.sisal-cita/cuentas/<nombre>/.
+export const CUENTA_PRINCIPAL = 'principal';
+const CUENTAS_DIR = join(DIR, 'cuentas');
+const ACTIVA_FILE = join(DIR, 'cuenta-activa');
+const alcance = new AsyncLocalStorage(); // cuenta de una operación concreta (MCP: parámetro `cuenta`)
+let cuentaProceso = null;                // cuenta fijada para este proceso (CLI: --cuenta)
+
+export function validarCuenta(nombre) {
+  const n = norm(nombre).replace(/[\s_]+/g, '-');
+  if (!/^[a-z0-9][a-z0-9-]{0,19}$/.test(n)) {
+    throw new Error(`Nombre de cuenta no válido: "${nombre}". Usa letras, números y guiones (máx. 20), p. ej.  esposa  o  papa.`);
+  }
+  return n;
 }
-export function saveCfg(cfg) {
+const dirCuenta = (c) => (c === CUENTA_PRINCIPAL ? DIR : join(CUENTAS_DIR, c));
+export function cuentaGuardada() {
+  try { return validarCuenta(readFileSync(ACTIVA_FILE, 'utf8').trim()); } catch { return CUENTA_PRINCIPAL; }
+}
+/** Cuenta con la que se trabaja ahora: la de la operación, la de --cuenta, SISAL_CUENTA o la activa guardada. */
+export function cuentaActual() {
+  return alcance.getStore() ?? cuentaProceso ?? (process.env.SISAL_CUENTA ? validarCuenta(process.env.SISAL_CUENTA) : null) ?? cuentaGuardada();
+}
+/** Usa esta cuenta solo en este proceso (no cambia la activa). */
+export function usarCuenta(nombre) { cuentaProceso = validarCuenta(nombre); return cuentaProceso; }
+/** Cambia la cuenta activa para los próximos comandos. */
+export function fijarCuentaActiva(nombre) {
+  const n = validarCuenta(nombre);
   mkdirSync(DIR, { recursive: true });
-  writeFileSync(CFG_FILE, JSON.stringify(cfg, null, 2));
+  writeFileSync(ACTIVA_FILE, n);
+  cuentaProceso = n;
+  return n;
 }
-export function saveToken(t) {
-  mkdirSync(DIR, { recursive: true });
-  writeFileSync(TOKEN_FILE, t, { mode: 0o600 });
+/** Ejecuta fn con otra cuenta sin afectar a las operaciones que corren en paralelo. */
+export function conCuenta(nombre, fn) { return nombre ? alcance.run(validarCuenta(nombre), fn) : fn(); }
+export const archivoToken = (c = cuentaActual()) => join(dirCuenta(c), 'token');
+export const archivoCfg = (c = cuentaActual()) => join(dirCuenta(c), 'config.json');
+export const perfilNavegador = (c = cuentaActual()) => join(dirCuenta(c), 'navegador');
+export const existeCuenta = (c) => c === CUENTA_PRINCIPAL || existsSync(dirCuenta(c));
+/** Nombre del secret de GitHub con el token de esa cuenta. */
+export const secretCuenta = (c = cuentaActual()) => (c === CUENTA_PRINCIPAL ? 'SISAL_TOKEN' : `SISAL_TOKEN_${c.toUpperCase().replace(/-/g, '_')}`);
+/** Comando para renovar la sesión de una cuenta, para los mensajes. */
+export const comandoLogin = (c = cuentaActual()) => (c === CUENTA_PRINCIPAL ? 'sisal login' : `sisal login --cuenta ${c}`);
+
+export function listarCuentas() {
+  let otras = [];
+  try { otras = readdirSync(CUENTAS_DIR, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).filter((n) => { try { return validarCuenta(n) === n; } catch { return false; } }); } catch {}
+  return [CUENTA_PRINCIPAL, ...otras.sort()].map((nombre) => {
+    const cfg = loadCfg(nombre);
+    return { nombre, tieneToken: existsSync(archivoToken(nombre)), titular: cfg.titular ?? null, afiliado: cfg.afiliado ?? null };
+  });
 }
+export function borrarCuenta(nombre) {
+  const n = validarCuenta(nombre);
+  if (n === CUENTA_PRINCIPAL) throw new Error('La cuenta principal no se borra; renueva su sesión con  sisal login.');
+  if (!existsSync(dirCuenta(n))) throw new Error(`No existe la cuenta "${n}". Míralas con:  sisal cuentas`);
+  rmSync(dirCuenta(n), { recursive: true, force: true });
+  if (cuentaGuardada() === n) fijarCuentaActiva(CUENTA_PRINCIPAL);
+  return n;
+}
+
+/** Configuración de la cuenta (paciente, hospital…). La de la principal también guarda la nube. */
+export function loadCfg(c = cuentaActual()) {
+  try { return JSON.parse(readFileSync(archivoCfg(c), 'utf8')); } catch { return {}; }
+}
+export function saveCfg(cfg, c = cuentaActual()) {
+  mkdirSync(dirCuenta(c), { recursive: true });
+  writeFileSync(archivoCfg(c), JSON.stringify(cfg, null, 2));
+}
+/** Configuración general (no depende de la cuenta): repositorio de la nube. */
+export const loadCfgGeneral = () => loadCfg(CUENTA_PRINCIPAL);
+export const saveCfgGeneral = (cfg) => saveCfg(cfg, CUENTA_PRINCIPAL);
+export function saveToken(t, c = cuentaActual()) {
+  mkdirSync(dirCuenta(c), { recursive: true });
+  writeFileSync(archivoToken(c), t, { mode: 0o600 });
+}
+const hayToken = () => !!process.env.SISAL_TOKEN || existsSync(archivoToken());
 function getToken() {
   if (process.env.SISAL_TOKEN) return process.env.SISAL_TOKEN.trim();
-  if (existsSync(TOKEN_FILE)) return readFileSync(TOKEN_FILE, 'utf8').trim();
-  throw new Error('No hay token guardado. Corre en una terminal:  sisal token');
+  const f = archivoToken();
+  if (existsSync(f)) return readFileSync(f, 'utf8').trim();
+  const c = cuentaActual();
+  throw new Error(`No hay token guardado${c === CUENTA_PRINCIPAL ? '' : ` para la cuenta "${c}"`}. Corre en una terminal:  ${comandoLogin(c)}`);
 }
 
 // ---------- cliente HTTP ----------
@@ -62,7 +132,7 @@ async function api(path, { params, method = 'GET', body, reintentos = 3, binario
         method, headers, body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (r.status === 401) throw new SesionExpirada('La sesión expiró. Vuelve a iniciar sesión en la web y corre:  sisal token');
+      if (r.status === 401) throw new SesionExpirada(`La sesión${cuentaActual() === CUENTA_PRINCIPAL ? '' : ` de la cuenta "${cuentaActual()}"`} expiró. Renuévala con:  ${comandoLogin()}`);
       if (binario && r.ok) return Buffer.from(await r.arrayBuffer());
       const txt = await r.text();
       let j; try { j = JSON.parse(txt); } catch { j = null; }
@@ -120,7 +190,7 @@ export const ep = {
  * Usa una consulta liviana con tiempo límite corto; si el servidor tarda, devuelve 'desconocido'.
  */
 export async function estadoSesion({ timeoutMs = 20_000 } = {}) {
-  if (!process.env.SISAL_TOKEN && !existsSync(TOKEN_FILE)) return { estado: 'sin-token' };
+  if (!hayToken()) return { estado: 'sin-token' };
   try {
     const afiliados = await api('cita/get_afiliados', { timeoutMs, reintentos: 1 });
     return { estado: 'vigente', afiliados };

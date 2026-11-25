@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Servidor MCP (stdio, sin dependencias) para citas SISAL FAP.
-// Usa el mismo token y la misma configuración que el CLI (`sisal token`, `sisal usar`).
+// Usa los mismos tokens y la misma configuración que el CLI (`sisal login`, `sisal usar`).
+// Cada herramienta acepta `cuenta` (otro usuario de SISAL = otro token); sin ella usa la cuenta en uso.
 import readline from 'node:readline';
 import {
   ep, contexto, requiereAfiliado, buscarCupos, reservar, loadCfg, saveCfg, log, guardarPdfCita,
   misCitas, historial, anularCita, buscarCitaAnulable, resolverEspecialidad,
+  cuentaActual, listarCuentas, conCuenta, validarCuenta, existeCuenta, comandoLogin,
 } from './sisal-core.mjs';
 import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, avisoActualizacion } from './sisal-update.mjs';
 import { programar, listarProgramadas, cancelarProgramada } from './sisal-nube.mjs';
@@ -19,6 +21,20 @@ const comun = {
 };
 
 const tools = [
+  {
+    name: 'sisal_cuentas',
+    description: 'Lista las CUENTAS de SISAL guardadas en esta PC. Una cuenta es un usuario de SISAL con su propio inicio de sesión (un token); dentro de cada cuenta hay varios PACIENTES (titular y familiares, ver sisal_afiliados). Para usar otra cuenta pasa `cuenta` a cualquier herramienta. Para agregar una, el usuario corre `sisal login --cuenta <nombre>` en una terminal.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+    run: async () => {
+      const enUso = cuentaActual();
+      return {
+        enUso,
+        cuentas: listarCuentas().map((c) => ({ cuenta: c.nombre, titular: c.titular, pacientePorDefecto: c.afiliado, token: c.tieneToken ? 'guardado' : `falta: ${comandoLogin(c.nombre)}` })),
+        agregar: 'sisal login --cuenta <nombre>  (en una terminal; se inicia sesión con el usuario de esa persona)',
+      };
+    },
+  },
   {
     name: 'sisal_version',
     description: 'Versión instalada de sisal-cita y si hay una más nueva en GitHub. Para actualizar, el usuario corre `sisal actualizar` en una terminal.',
@@ -187,7 +203,7 @@ const tools = [
         return {
           programada: false,
           vistaPrevia: {
-            paciente: `${vista.nombrePaciente} (${vista.afiliado})`, especialidad: vista.nombreEspecialidad,
+            cuenta: vista.cuenta, paciente: `${vista.nombrePaciente} (${vista.afiliado})`, especialidad: vista.nombreEspecialidad,
             medico: vista.nombreMedico ?? 'cualquiera', empieza: vista.cuandoLocal, buscaDurante: `${vista.durante} min`,
             filtros: { turno: vista.turno, desde: vista.desde, hasta: vista.hasta, horaDesde: vista.horaDesde, horaHasta: vista.horaHasta },
             avisos: vista.avisos,
@@ -196,9 +212,9 @@ const tools = [
         };
       }
       return {
-        programada: true, id: r.id, resumen: r.resumen, arranca: r.arranque, seguimiento: r.url, avisos: r.avisos,
+        programada: true, id: r.id, cuenta: r.cuenta, resumen: r.resumen, arranca: r.arranque, seguimiento: r.url, avisos: r.avisos,
         aviso: 'El resultado llegará como issue en el repositorio (GitHub avisa por correo).',
-        importante: 'La sesión de SISAL vence tras 45–60 min sin uso: dile al usuario que ese día haga `sisal login` entre 15 y 45 min antes de la hora programada. Si venció, la tarea avisa por correo 20 min antes y espera el login hasta 10 min antes.',
+        importante: `La sesión de SISAL vence tras 45–60 min sin uso: dile al usuario que ese día haga \`${comandoLogin(r.cuenta)}\` entre 15 y 45 min antes de la hora programada. Si venció, la tarea avisa por correo 20 min antes y espera el login hasta 10 min antes.`,
       };
     },
   },
@@ -211,7 +227,7 @@ const tools = [
       const { repo, programadas } = listarProgramadas();
       return {
         repo: `https://github.com/${repo}`,
-        programadas: programadas.map((p) => ({ id: p.id, resumen: p.resumen, estado: p.estado, resultado: p.resultado })),
+        programadas: programadas.map((p) => ({ id: p.id, cuenta: p.cuenta, resumen: p.resumen, estado: p.estado, resultado: p.resultado })),
       };
     },
   },
@@ -230,7 +246,7 @@ const tools = [
     run: async (a) => {
       if (a.confirmado_por_usuario !== true) throw new Error('Falta la confirmación del usuario.');
       const r = cancelarProgramada(a.id);
-      return { cancelada: true, resumen: r.spec.resumen, tareasDetenidas: r.tareasCanceladas };
+      return { cancelada: true, cuenta: r.spec.cuenta ?? 'principal', resumen: r.spec.resumen, tareasDetenidas: r.tareasCanceladas };
     },
   },
   {
@@ -257,6 +273,16 @@ const tools = [
   },
 ];
 
+// Herramientas que no dependen de una cuenta (las programadas guardan su propia cuenta).
+const SIN_CUENTA = new Set(['sisal_cuentas', 'sisal_version', 'sisal_programadas', 'sisal_cancelar_programada']);
+for (const t of tools) {
+  if (SIN_CUENTA.has(t.name)) continue;
+  t.inputSchema.properties.cuenta = {
+    type: 'string',
+    description: 'Opcional: cuenta de SISAL (otro usuario con su propio token) según sisal_cuentas. Si se omite, la cuenta en uso. No es el paciente: los familiares de una cuenta se eligen con afiliado/paciente.',
+  };
+}
+
 // ---------- JSON-RPC sobre stdio ----------
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
@@ -271,7 +297,7 @@ async function handle(msg) {
         protocolVersion: params?.protocolVersion ?? '2025-06-18',
         capabilities: { tools: {} },
         serverInfo: { name: 'sisal-cita', version: VERSION },
-        instructions: 'Citas del Hospital FAP (SISAL). Flujo: sisal_afiliados → sisal_especialidades → sisal_buscar_cupos → (confirmar con el usuario) → sisal_reservar. Para ver o anular citas: sisal_mis_citas → (confirmar con el usuario) → sisal_anular. sisal_historial muestra citas pasadas. Para reservar a una hora futura con la PC apagada: sisal_programar (primero vista previa con confirmado_por_usuario=false, luego true si el usuario aprueba); requiere haber corrido una vez `sisal nube preparar` en una terminal. El servidor de la FAP es lento: cada llamada puede tardar 30-90 s. Si responde que la sesión expiró, pide al usuario que inicie sesión en la web y corra `sisal token` en una terminal.',
+        instructions: 'Citas del Hospital FAP (SISAL). Una CUENTA es un usuario de SISAL (un token); dentro de cada cuenta hay varios PACIENTES (titular y familiares). Si hay varias cuentas (sisal_cuentas), pasa `cuenta` a cada herramienta para trabajar con la que corresponda; las operaciones de cuentas distintas pueden ir en paralelo. Flujo: sisal_afiliados → sisal_especialidades → sisal_buscar_cupos → (confirmar con el usuario) → sisal_reservar. Para ver o anular citas: sisal_mis_citas → (confirmar con el usuario) → sisal_anular. sisal_historial muestra citas pasadas. Para reservar a una hora futura con la PC apagada: sisal_programar (primero vista previa con confirmado_por_usuario=false, luego true si el usuario aprueba); requiere haber corrido una vez `sisal nube preparar` en una terminal. El servidor de la FAP es lento: cada llamada puede tardar 30-90 s. Si responde que la sesión expiró, pide al usuario que corra en una terminal el comando que indica el error (`sisal login`, o `sisal login --cuenta <nombre>` para otra cuenta).',
       });
     case 'ping':
       return reply(id, {});
@@ -281,7 +307,13 @@ async function handle(msg) {
       const t = tools.find((x) => x.name === params?.name);
       if (!t) return fail(id, -32602, `Herramienta desconocida: ${params?.name}`);
       try {
-        const out = await t.run(params.arguments ?? {});
+        const a = params.arguments ?? {};
+        let cuenta = null;
+        if (a.cuenta && !SIN_CUENTA.has(t.name)) {
+          cuenta = validarCuenta(a.cuenta);
+          if (!existeCuenta(cuenta)) throw new Error(`No existe la cuenta "${cuenta}". Cuentas: ${listarCuentas().map((c) => c.nombre).join(', ')}. Para agregarla, el usuario corre:  sisal login --cuenta ${cuenta}`);
+        }
+        const out = await conCuenta(cuenta, () => t.run(a));
         const content = [{ type: 'text', text: JSON.stringify(out, null, 1) }];
         if (avisoPendiente) { content.push({ type: 'text', text: `Nota para el usuario: ${avisoPendiente}` }); avisoPendiente = null; }
         return reply(id, { content });
