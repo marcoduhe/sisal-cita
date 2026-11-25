@@ -336,7 +336,7 @@ export async function buscarCupos(c, args) {
     if (hasta && f > hasta) return false;
     if (turno && !norm(p.turno).startsWith(turno)) return false;
     return true;
-  }).sort((a, b) => a.h_inicio.localeCompare(b.h_inicio));
+  }).sort((a, b) => `${a.fecha.slice(0, 10)} ${a.h_inicio}`.localeCompare(`${b.fecha.slice(0, 10)} ${b.h_inicio}`)); // el día más cercano primero
 
   // Rango de horas opcional (HH:mm), p. ej. --hora-desde 08:00 --hora-hasta 10:00
   const hDesde = args['hora-desde'] ?? args.horaDesde ?? null;
