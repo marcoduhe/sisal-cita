@@ -233,8 +233,8 @@ const comandos = {
     console.log(`   La tarea arranca: ${r.arranque} y espera hasta la hora exacta.`);
     console.log(`   Seguimiento: ${r.url}`);
     console.log('   El resultado llegará como issue en ese repositorio (GitHub te avisa por correo).');
-    console.log('\n   ⚠️  La sesión de SISAL vence tras ≤1 h sin uso. Ese día haz  sisal login  menos de');
-    console.log('      1 h antes de la hora programada (eso actualiza el token en la nube). Si venció,');
+    console.log('\n   ⚠️  La sesión de SISAL vence tras 45–60 min sin uso. Ese día haz  sisal login  entre');
+    console.log('      15 y 45 min antes de la hora programada (eso actualiza el token en la nube). Si venció,');
     console.log('      la tarea te avisa por correo 20 min antes y espera tu login hasta 10 min antes.');
     console.log(`   Cancelar:  sisal cancelar-programada --id ${r.id}`);
   },

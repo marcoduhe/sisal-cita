@@ -169,8 +169,9 @@ Cómo funciona:
   Filtros: `--turno`, `--desde`/`--hasta` (fecha) y `--hora-desde`/`--hora-hasta`.
 - El resultado llega como **issue** en el repositorio, y GitHub te avisa por correo.
 
-> ⚠️ **La sesión de SISAL vence tras 1 h o menos sin uso** (medido el 24/11/2026). El día de
-> la reserva haz `sisal login` **menos de 1 h antes**: actualiza el token en la nube y relanza
+> ⚠️ **La sesión de SISAL vence tras 45–60 min sin uso**. Medido el 24/11/2026: vigente tras
+> 15, 30 y 45 min, vencida tras 60 min; cada consulta reinicia el contador. El día de la
+> reserva haz `sisal login` **entre 15 y 45 min antes**: actualiza el token en la nube y relanza
 > las programaciones que empiezan pronto. Si la sesión venció, la tarea te avisa por correo
 > 20 min antes y la de respaldo (10 min antes) usa el token nuevo. sisal-cita **no** mantiene
 > viva la sesión con consultas automáticas: eso evadiría el límite de inactividad de la FAP.

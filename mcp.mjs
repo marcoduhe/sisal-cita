@@ -198,7 +198,7 @@ const tools = [
       return {
         programada: true, id: r.id, resumen: r.resumen, arranca: r.arranque, seguimiento: r.url, avisos: r.avisos,
         aviso: 'El resultado llegará como issue en el repositorio (GitHub avisa por correo).',
-        importante: 'La sesión de SISAL vence tras ≤1 h sin uso: dile al usuario que ese día haga `sisal login` menos de 1 h antes de la hora programada. Si venció, la tarea avisa por correo 20 min antes y espera el login hasta 10 min antes.',
+        importante: 'La sesión de SISAL vence tras 45–60 min sin uso: dile al usuario que ese día haga `sisal login` entre 15 y 45 min antes de la hora programada. Si venció, la tarea avisa por correo 20 min antes y espera el login hasta 10 min antes.',
       };
     },
   },
