@@ -87,27 +87,57 @@ desde el mismo lugar donde la encontró.
 Escribe solo `sisal` y te guía paso a paso, sin códigos que memorizar:
 
 ```
-  1) Buscar cupos y reservar
-  2) Vigilar una especialidad hasta que se libere un cupo
-  3) Ver mis próximas citas
-  4) Ver historial de citas
-  5) Anular una cita
-  6) Descargar comprobante PDF
-  7) Cambiar paciente por defecto
-  8) Cambiar de cuenta / agregar otra cuenta de SISAL
-  9) Renovar token de sesión
- 10) Instalar el marcador «Copiar token SISAL»
-  0) Salir
+███████╗██╗███████╗ █████╗ ██╗
+██╔════╝██║██╔════╝██╔══██╗██║
+███████╗██║███████╗███████║██║
+╚════██║██║╚════██║██╔══██║██║
+███████║██║███████║██║  ██║███████╗
+╚══════╝╚═╝╚══════╝╚═╝  ╚═╝╚══════╝
+
+╭────────────────────────────────────────╮
+│     sisal · citas del Hospital FAP     │
+│                                        │
+│        Hola, GARCIA LOPEZ JUAN         │
+│            sesión vigente ✓            │
+│                                        │
+│      v1.0.0 · Elige una opción ↓       │
+╰────────────────────────────────────────╯
+
+◆  ¿Qué quieres hacer?
+│  ● Buscar cupos y reservar (especialidad, día y hora)
+│  ○ Vigilar una especialidad hasta que se libere un cupo
+│  ○ Programar una reserva en la nube (para la hora en que SISAL libera cupos)
+│  ○ Ver o cancelar reservas programadas
+│  ○ Ver mis próximas citas
+│  ○ Ver historial de citas
+│  ○ Anular una cita
+│  ○ Descargar comprobante PDF
+│  ○ Cambiar paciente por defecto
+│  ○ Cambiar de cuenta / agregar otra cuenta de SISAL
+│  ○ Iniciar sesión / renovar token
+│  ○ Instalar el marcador «Copiar token SISAL»
+│  ○ Salir
+└  ↑/↓ moverse · Enter elegir · Esc salir
 ```
 
-Las listas se eligen por número o escribiendo parte del nombre para filtrar (por ejemplo,
-`endo` → Endocrinología). Reservar y anular siempre piden confirmación.
+- **↑/↓ y Enter** para elegir. En las listas largas (especialidades, médicos, horas libres)
+  basta con **escribir** parte del nombre para filtrar: `endo` → Endocrinología.
+- **Esc** abandona lo que estás haciendo y vuelve al menú.
+- Mientras el servidor de la FAP responde se ve un indicador de espera con los segundos
+  que lleva. Las respuestas lentas son normales.
+- Reservar, anular y programar siempre piden confirmación (Sí / No con ←/→ o s/n).
+- En **Programar una reserva en la nube** se marcan una o varias especialidades con
+  **Espacio**: las del mismo anuncio de SISAL. Luego se escribe la hora de liberación y,
+  si quieres, uno o varios rangos en orden de preferencia. Requiere haber corrido una vez
+  `sisal nube preparar`.
 
-Debajo del título se muestra el estado de la sesión: *vigente ✓* (con el paciente por
-defecto), *VENCIDA ✗* o *no hay ninguna guardada*. Si no hay sesión o venció, el menú
-ofrece agregar o renovar el token ahí mismo. Si el servidor tarda más de 20 s, la sesión
-aparece como *sin verificar* y se comprueba al usarla. Si tienes más de una cuenta
-guardada, arriba se ve también con qué cuenta estás trabajando.
+El recuadro muestra el estado de la sesión: *vigente ✓*, *vencida* o *sin sesión
+guardada*. En estos dos últimos casos, el cursor empieza en «Iniciar sesión». Si el
+servidor tarda más de 20 s, la sesión aparece como *sin verificar* y se comprueba al
+usarla. Si tienes más de una cuenta guardada, también se ve con cuál estás trabajando.
+
+La interfaz no usa librerías externas. Si la entrada no es una terminal (por ejemplo, con
+una tubería), o si defines `SISAL_SIMPLE=1`, el menú usa preguntas numeradas en texto plano.
 
 ## Varias cuentas
 

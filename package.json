@@ -4,7 +4,7 @@
   "description": "CLI y servidor MCP no oficiales para buscar cupos, reservar y anular citas en SISAL (Sistema de Salud FAP, Perú)",
   "type": "module",
   "bin": { "sisal": "./sisal.mjs" },
-  "files": ["sisal.mjs", "sisal-core.mjs", "sisal-update.mjs", "sisal-menu.mjs", "sisal-marcador.mjs", "sisal-login.mjs", "sisal-nube.mjs", "nube/", "mcp.mjs", "certs/", "README.md", "LICENSE"],
+  "files": ["sisal.mjs", "sisal-core.mjs", "sisal-update.mjs", "sisal-menu.mjs", "sisal-ui.mjs", "sisal-marcador.mjs", "sisal-login.mjs", "sisal-nube.mjs", "nube/", "mcp.mjs", "certs/", "README.md", "LICENSE"],
   "engines": { "node": ">=22.19" },
   "repository": { "type": "git", "url": "https://github.com/marcoduhe/sisal-cita.git" },
   "keywords": ["fap", "sisal", "citas", "mcp", "cli", "peru"],

@@ -11,6 +11,7 @@ import {
 import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, instalarVersion, registrarMcp, avisoActualizacion, fuenteUltimaVersion } from './sisal-update.mjs';
 import { PATRON_TOKEN, tokenEnPortapapeles, vaciarPortapapeles, crearPaginaMarcador, abrirArchivo, MARCADOR } from './sisal-marcador.mjs';
 import { obtenerTokenConNavegador } from './sisal-login.mjs';
+import * as ui from './sisal-ui.mjs';
 import { prepararNube, subirToken, repoNube, programar, listarProgramadas, cancelarProgramada, relanzarPendientesProximas, borrarTokenNube } from './sisal-nube.mjs';
 
 /** Tras guardar un token nuevo, lo actualiza también en la nube si está configurada. */
@@ -85,6 +86,7 @@ function getRl() {
 }
 /** Pregunta y devuelve la respuesta sin espacios; null si se cerró la entrada (Ctrl+D / fin de archivo). */
 async function ask(q, { hidden = false } = {}) {
+  if (ui.interactivo()) return ui.linea(q, { oculto: hidden }); // terminal: edición en modo crudo (convive con las flechas del menú)
   const r = getRl();
   process.stdout.write(q);
   if (cola.length) { const l = cola.shift(); if (!process.stdin.isTTY) process.stdout.write('\n'); return l.trim(); }
@@ -98,11 +100,13 @@ async function ask(q, { hidden = false } = {}) {
 }
 function cerrarTeclado() { rl?.close(); }
 async function confirmar(q) {
+  if (ui.interactivo()) return ui.confirmar(q, { inicial: false });
   const r = norm(await ask(`${q} [s/N]: `));
   return r === 's' || r === 'si';
 }
 /** Como confirmar, pero Enter = sí. */
 async function confirmarSi(q) {
+  if (ui.interactivo()) return ui.confirmar(q, { inicial: true });
   const r = await ask(`${q} [S/n]: `);
   if (r === null) return false;
   return !['n', 'no'].includes(norm(r));
@@ -482,9 +486,9 @@ const comandos = {
     }
   },
 
-  async menu() {
+  async menu(args) {
     const { menu } = await import('./sisal-menu.mjs');
-    await menu({ ask, confirmar, confirmarSi, tabla, comandos, mostrarCupos, hacerReserva });
+    await menu({ ask, confirmar, tabla, comandos, hacerReserva, aviso: args?.aviso ?? null });
   },
 
   ayuda() {
@@ -581,10 +585,7 @@ try {
     }
   } else if (args.cuenta === true) throw new Error('Falta el nombre después de --cuenta, p. ej.  --cuenta esposa');
   // En el menú el aviso de versión va al principio; en los comandos, al final.
-  if (cmd === 'menu') {
-    const aviso = await avisoActualizacion();
-    if (aviso) console.log(`ℹ️  ${aviso}\n`);
-  }
+  if (cmd === 'menu') args.aviso = await avisoActualizacion(); // el menú lo muestra en su recuadro
   await fn(args);
   if (!['version', 'actualizar', 'cazar', 'menu'].includes(cmd)) {
     const aviso = await avisoActualizacion();
