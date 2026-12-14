@@ -69,9 +69,9 @@ if (!process.env.SISAL_TOKEN) {
   process.exit(1);
 }
 
-// La sesión de SISAL vence tras 45–60 min sin uso (medido el 24/11/2026). Se revisa al arrancar (20 min antes) para
-// avisar a tiempo: la programación queda PENDIENTE y la tarea de respaldo (10 min antes)
-// usará el token nuevo si el usuario hace `sisal login` mientras tanto.
+// La sesión de SISAL vence tras 45–60 min sin uso (medido el 24/11/2026). Se revisa al arrancar (8 min antes) para
+// avisar a tiempo: la programación queda PENDIENTE; la tarea de respaldo (4 min antes), o la que
+// relanza `sisal login`, usará el token nuevo.
 try {
   await ep.afiliados();
   log('Sesión de SISAL vigente.');

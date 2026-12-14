@@ -180,6 +180,9 @@ export function parsearCuando(s) {
   return ms;
 }
 const local = (ms) => new Date(ms).toLocaleString('es-PE', { timeZone: 'America/Lima', hour12: false, dateStyle: 'full', timeStyle: 'short' });
+/** Minutos antes de la hora programada en que arranca la tarea en la nube, y su respaldo. */
+export const ANTICIPO_MIN = 8;
+export const RESPALDO_MIN = 4;
 const cronUTC = (ms) => { const d = new Date(ms); return `${d.getUTCMinutes()} ${d.getUTCHours()} ${d.getUTCDate()} ${d.getUTCMonth() + 1} *`; };
 
 function workflow(id, crons, timeoutMin, secret) {
@@ -257,11 +260,13 @@ export async function programar(e) {
 
   if (e.confirmar && !(await e.confirmar(specs, r.avisos))) return null;
 
-  // GitHub puede atrasar las tareas programadas: se arranca 20 y 10 min antes y se espera
-  // hasta la hora exacta dentro de la tarea. Si falta poco, se lanza ya mismo.
+  // GitHub puede atrasar las tareas programadas: se arranca ANTICIPO_MIN y RESPALDO_MIN antes y se
+  // espera hasta la hora exacta dentro de la tarea. Si falta poco, se lanza ya mismo.
   const faltaMin = (inicio - ahora) / 60_000;
-  const crons = faltaMin > 25 ? [cronUTC(inicio - 20 * 60_000), cronUTC(inicio - 10 * 60_000)] : [cronUTC(inicio + 365 * 24 * 3600_000)];
-  const timeoutMin = Math.ceil(Math.min(faltaMin, 20)) + durante + 10;
+  const conCron = faltaMin > ANTICIPO_MIN + 5;
+  const crons = conCron ? [cronUTC(inicio - ANTICIPO_MIN * 60_000), cronUTC(inicio - RESPALDO_MIN * 60_000)] : [cronUTC(inicio + 365 * 24 * 3600_000)];
+  // 25 min de espera como máximo: `sisal login` puede relanzar la tarea hasta 25 min antes.
+  const timeoutMin = Math.ceil(Math.min(faltaMin, 25)) + durante + 10;
 
   sincronizarCodigo('Actualizar código de sisal-cita');
   mkdirSync(join(CLON, '.github', 'workflows'), { recursive: true });
@@ -276,7 +281,7 @@ export async function programar(e) {
   if (!subirToken(cuenta)) r.avisos.push(`La cuenta "${cuenta}" no tiene token guardado: corre  ${comandoLogin(cuenta)}  antes de la hora.`);
 
   let lanzadaYa = false;
-  if (faltaMin <= 25) {
+  if (!conCron) {
     const faltan = new Set(ids);
     for (let i = 0; i < 8 && faltan.size; i++) {
       await new Promise((ok) => setTimeout(ok, 5000));
@@ -287,7 +292,7 @@ export async function programar(e) {
   }
   return {
     id: ids[0], ids, grupo, repo, resumen, spec: specs[0], specs, cuenta, avisos: r.avisos, lanzadaYa,
-    arranque: faltaMin > 25 ? `${local(inicio - 20 * 60_000)} (y de respaldo ${local(inicio - 10 * 60_000)})` : 'ahora mismo',
+    arranque: conCron ? `${local(inicio - ANTICIPO_MIN * 60_000)} (y de respaldo ${local(inicio - RESPALDO_MIN * 60_000)})` : 'ahora mismo',
     url: `https://github.com/${repo}/actions`,
   };
 }

@@ -12,7 +12,7 @@ import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, instalarVersion, reg
 import { PATRON_TOKEN, tokenEnPortapapeles, vaciarPortapapeles, crearPaginaMarcador, abrirArchivo, MARCADOR } from './sisal-marcador.mjs';
 import { obtenerTokenConNavegador } from './sisal-login.mjs';
 import * as ui from './sisal-ui.mjs';
-import { prepararNube, subirToken, repoNube, programar, listarProgramadas, cancelarProgramada, relanzarPendientesProximas, borrarTokenNube } from './sisal-nube.mjs';
+import { prepararNube, subirToken, repoNube, programar, listarProgramadas, cancelarProgramada, relanzarPendientesProximas, borrarTokenNube, ANTICIPO_MIN } from './sisal-nube.mjs';
 
 /** Tras guardar un token nuevo, lo actualiza también en la nube si está configurada. */
 function actualizarTokenNube() {
@@ -314,7 +314,7 @@ const comandos = {
     console.log('   El resultado llegará como issue en ese repositorio (GitHub te avisa por correo).');
     console.log(`\n   ⚠️  La sesión de SISAL vence tras 45–60 min sin uso. Ese día haz  ${comandoLogin(r.cuenta)}  entre`);
     console.log('      15 y 45 min antes de la hora programada (eso actualiza el token en la nube). Si venció,');
-    console.log('      la tarea te avisa por correo 20 min antes y espera tu login hasta 10 min antes.');
+    console.log(`      la tarea te avisa por correo ${ANTICIPO_MIN} min antes; si haces el login después, la relanza sola.`);
     console.log(`   Cancelar:  sisal cancelar-programada --id ${r.grupo ?? r.id}${r.grupo ? '   (todas; o una sola con su id)' : ''}`);
   },
 

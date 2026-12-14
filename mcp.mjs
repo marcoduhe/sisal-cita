@@ -9,7 +9,7 @@ import {
   cuentaActual, listarCuentas, conCuenta, validarCuenta, existeCuenta, comandoLogin,
 } from './sisal-core.mjs';
 import { VERSION, REPO, PAQUETE, ultimaVersion, esMasNueva, avisoActualizacion } from './sisal-update.mjs';
-import { programar, listarProgramadas, cancelarProgramada } from './sisal-nube.mjs';
+import { programar, listarProgramadas, cancelarProgramada, ANTICIPO_MIN } from './sisal-nube.mjs';
 
 // Se consulta GitHub una vez al arrancar (con caché diaria); el aviso se adjunta a la primera respuesta.
 let avisoPendiente = null;
@@ -220,7 +220,7 @@ const tools = [
       return {
         programada: true, id: r.id, ...(r.grupo ? { grupo: r.grupo, programaciones: r.specs.map((s) => ({ id: s.id, especialidad: s.nombreEspecialidad })) } : {}), cuenta: r.cuenta, resumen: r.resumen, arranca: r.arranque, seguimiento: r.url, avisos: r.avisos,
         aviso: 'El resultado llegará como issue en el repositorio (GitHub avisa por correo).',
-        importante: `La sesión de SISAL vence tras 45–60 min sin uso: dile al usuario que ese día haga \`${comandoLogin(r.cuenta)}\` entre 15 y 45 min antes de la hora programada. Si venció, la tarea avisa por correo 20 min antes y espera el login hasta 10 min antes.`,
+        importante: `La sesión de SISAL vence tras 45–60 min sin uso: dile al usuario que ese día haga \`${comandoLogin(r.cuenta)}\` entre 15 y 45 min antes de la hora programada. Si venció, la tarea avisa por correo ${ANTICIPO_MIN} min antes; hacer el login después también sirve, porque relanza la tarea hasta que empiece la búsqueda.`,
       };
     },
   },

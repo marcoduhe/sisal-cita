@@ -272,7 +272,7 @@ sisal programar --cuando "2026-12-19 15:00" --esp cardiologia `
 Cómo funciona:
 - Los nombres de paciente, especialidad y médico se validan con SISAL al programar. Si el
   médico aún no aparece porque sus horarios no salieron, se busca por nombre a la hora indicada.
-- GitHub puede atrasar las tareas programadas, así que la tarea arranca **20 y 10 min antes**
+- GitHub puede atrasar las tareas programadas, así que la tarea arranca **8 y 4 min antes**
   y dentro de ella espera hasta la hora exacta (hora de Perú). Luego busca cada 30 s durante
   `--durante` minutos (60 por defecto) y reserva la **primera hora libre** que cumpla los filtros.
   Filtros: `--turno`, `--desde`/`--hasta` (fecha) y `--hora-desde`/`--hora-hasta`.
@@ -287,7 +287,7 @@ Cómo funciona:
 > reserva haz `sisal login` **entre 15 y 45 min antes**: actualiza el token en la nube y relanza
 > las programaciones que empiezan pronto. Con varias cuentas, hazlo **con cada una**
 > (`sisal login --cuenta esposa`), porque cada sesión vence por su lado. Si la sesión venció, la tarea te avisa por correo
-> 20 min antes y la de respaldo (10 min antes) usa el token nuevo. sisal-cita **no** mantiene
+> 8 min antes; la de respaldo (4 min antes), o la que relanza tu `sisal login`, usa el token nuevo. sisal-cita **no** mantiene
 > viva la sesión con consultas automáticas: eso evadiría el límite de inactividad de la FAP.
 
 Desde Claude (MCP): *"prográmame para el viernes 27 a las 8:59 una cita de cardiología con
